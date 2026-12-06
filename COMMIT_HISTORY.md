@@ -123,8 +123,9 @@ not yet pushed.
 
 ## Verification & Status
 
-As of commit 11 the working tree is clean and `origin/main` is three commits
-behind `main` (commits 9–11 await a push).
+The first eleven commits are recorded above; later cleanup commits are visible
+with `git log --oneline`. Everything after `9f2c5d3` is local until `main` is
+pushed to `origin`.
 
 To verify the synchronization status locally at any time, run:
 
