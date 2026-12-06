@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import {
+  parseJsonObject,
+  toBackendConfig,
+  validateNodeConfig,
+} from './nodeConfig';
+
+/**
+ * TC-013 / docs/ARCHITECTURE.md §8: a JSON Transform node is configured with a
+ * `mapping` object, not a jq expression. The builder previously sent
+ * `jqTemplate`, which the backend ignores, so the node silently passed its
+ * input through unchanged.
+ */
+describe('validateNodeConfig', () => {
+  it('accepts a json_transform mapping object', () => {
+    expect(
+      validateNodeConfig('tool', { toolType: 'json_transform', mapping: { summary: 'data.summary' } })
+    ).toEqual([]);
+  });
+
+  it('rejects a json_transform node that only has a jqTemplate', () => {
+    expect(
+      validateNodeConfig('tool', { toolType: 'json_transform', jqTemplate: '{result: .data}' })
+    ).toEqual(['JSON Transform needs a mapping object']);
+  });
+
+  it('rejects an empty or non-object mapping', () => {
+    expect(validateNodeConfig('tool', { toolType: 'json_transform', mapping: {} })).toHaveLength(1);
+    expect(validateNodeConfig('tool', { toolType: 'json_transform', mapping: [] })).toHaveLength(1);
+  });
+
+  it('requires a URL for http_get and an agent for agent nodes', () => {
+    expect(validateNodeConfig('tool', { toolType: 'http_get' })).toEqual([
+      'URL is required for HTTP GET',
+    ]);
+    expect(validateNodeConfig('agent', {})).toEqual(['Agent is required']);
+    expect(validateNodeConfig('agent', { agentId: 'a1' })).toEqual([]);
+  });
+
+  it('requires an output template', () => {
+    expect(validateNodeConfig('output', {})).toEqual(['Output template is required']);
+    expect(validateNodeConfig('output', { outputTemplate: { answer: '{{agent.output}}' } })).toEqual([]);
+  });
+});
+
+describe('parseJsonObject', () => {
+  it('parses a JSON object', () => {
+    expect(parseJsonObject('{"answer": "{{agent.output}}"}', 'Template')).toEqual({
+      ok: true,
+      value: { answer: '{{agent.output}}' },
+    });
+  });
+
+  it('rejects invalid JSON and non-objects with an actionable message', () => {
+    expect(parseJsonObject('{oops', 'Mapping')).toEqual({
+      ok: false,
+      error: 'Mapping must be valid JSON',
+    });
+    expect(parseJsonObject('[1,2]', 'Mapping')).toEqual({
+      ok: false,
+      error: 'Mapping must be a JSON object',
+    });
+    expect(parseJsonObject('   ', 'Mapping')).toEqual({
+      ok: false,
+      error: 'Mapping is required',
+    });
+  });
+});
+
+describe('toBackendConfig', () => {
+  it('keeps the label out of the persisted node config', () => {
+    expect(
+      toBackendConfig({ label: 'Summarise', toolType: 'http_get', url: 'https://example.com' })
+    ).toEqual({ toolType: 'http_get', url: 'https://example.com' });
+  });
+});

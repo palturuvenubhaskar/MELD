@@ -1,0 +1,72 @@
+/**
+ * Workflow node configuration contract.
+ *
+ * The backend (ARCHITECTURE.md §8, `WorkflowService`/`ToolRuntime`) accepts a
+ * JSON object per node and only understands these keys:
+ *   agent          -> agentId, inputTemplate
+ *   tool(http_get) -> toolType, url
+ *   tool(json_transform) -> toolType, mapping (output key -> dot path, e.g. {"summary": "data.summary"})
+ *   output         -> outputTemplate
+ *
+ * Editor-only values such as the node label must never be sent as config.
+ */
+
+export type WorkflowNodeKind = 'agent' | 'tool' | 'output';
+
+export type NodeConfig = Record<string, unknown>;
+
+export type ParseObjectResult =
+  | { ok: true; value: NodeConfig }
+  | { ok: false; error: string };
+
+export function isPlainObject(value: unknown): value is NodeConfig {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function parseJsonObject(text: string, label: string): ParseObjectResult {
+  if (!text.trim()) {
+    return { ok: false, error: `${label} is required` };
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { ok: false, error: `${label} must be valid JSON` };
+  }
+  if (!isPlainObject(value)) {
+    return { ok: false, error: `${label} must be a JSON object` };
+  }
+  return { ok: true, value };
+}
+
+/** Drops editor-only fields (the label is stored on the node itself). */
+export function toBackendConfig(config: NodeConfig): NodeConfig {
+  const { label: _label, ...rest } = config;
+  return rest;
+}
+
+export function validateNodeConfig(kind: WorkflowNodeKind, config: NodeConfig): string[] {
+  switch (kind) {
+    case 'agent':
+      return config.agentId ? [] : ['Agent is required'];
+
+    case 'tool': {
+      const toolType = config.toolType;
+      if (!toolType) return ['Tool type is required'];
+      if (toolType === 'http_get') {
+        return config.url ? [] : ['URL is required for HTTP GET'];
+      }
+      if (toolType === 'json_transform') {
+        return isPlainObject(config.mapping) && Object.keys(config.mapping).length > 0
+          ? []
+          : ['JSON Transform needs a mapping object'];
+      }
+      return [`Unsupported tool type: ${String(toolType)}`];
+    }
+
+    case 'output':
+      return config.outputTemplate === undefined || config.outputTemplate === null
+        ? ['Output template is required']
+        : [];
+  }
+}

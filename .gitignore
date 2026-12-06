@@ -38,6 +38,9 @@ node_modules/
 dist/
 dist-ssr/
 .vite/
+# tsc -b emits these next to vite.config.ts; never commit generated copies.
+/frontend/vite.config.js
+/frontend/vite.config.d.ts
 *.local
 coverage/
 .nyc_output/
