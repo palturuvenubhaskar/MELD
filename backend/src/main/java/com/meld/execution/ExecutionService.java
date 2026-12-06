@@ -6,6 +6,7 @@ import com.meld.common.exception.ApiException;
 import com.meld.common.response.PageResponse;
 import com.meld.common.util.JsonCanonicalizer;
 import com.meld.engine.domain.ExecutionStatus;
+import com.meld.engine.domain.NodeStatus;
 import com.meld.workflow.WorkflowDtos;
 import com.meld.workflow.WorkflowService;
 import com.meld.workflow.WorkflowVersionRepository;
@@ -172,6 +173,53 @@ public class ExecutionService {
         }
         executions.saveAndFlush(execution);
         return toResponse(execution);
+    }
+
+    /**
+     * Re-queues a failed execution. The worker resumes from the first node
+     * without a saved output, so completed nodes are not replayed and the
+     * failed node records a new attempt (docs/TEST.md TC-020, TC-021).
+     *
+     * <p>A node whose external outcome is unknown is never replayed: an
+     * operator must resolve it first (docs/ARCHITECTURE.md §10).
+     */
+    @Transactional
+    public ExecutionDtos.ExecutionResponse retry(UUID actorId, UUID workspaceId, UUID executionId) {
+        access.requireMembership(workspaceId, actorId);
+        Execution execution = requireExecution(workspaceId, executionId);
+        if (!ExecutionStatus.FAILED.name().equals(execution.getStatus())) {
+            throw new ApiException(HttpStatus.CONFLICT, "EXECUTION_NOT_RETRYABLE",
+                    "Only a failed execution can be retried");
+        }
+        if (hasUnknownOutcome(execution)) {
+            throw new ApiException(HttpStatus.CONFLICT, "OUTCOME_UNKNOWN_NOT_RETRYABLE",
+                    "A node's external outcome is unknown; resolve it before retrying");
+        }
+
+        execution.setStatus(ExecutionStatus.PENDING.name());
+        execution.setOutput(null);
+        execution.setErrorCode(null);
+        execution.setErrorMessage(null);
+        execution.setCompletedAt(null);
+        execution.setStartedAt(null);
+        // A stale request from the previous run must not cancel the retry at
+        // its first node boundary.
+        execution.setCancelRequestedAt(null);
+        execution.setLeaseOwner(null);
+        execution.setLeaseExpiresAt(null);
+        execution.setHeartbeatAt(null);
+        executions.saveAndFlush(execution);
+        writeLog(execution, null, "INFO", "EXECUTION_RETRY_REQUESTED",
+                "Failed execution re-queued; completed nodes resume from their saved output");
+        return toResponse(execution);
+    }
+
+    private boolean hasUnknownOutcome(Execution execution) {
+        if (NodeStatus.OUTCOME_UNKNOWN.name().equals(execution.getErrorCode())) {
+            return true;
+        }
+        return nodeExecutions.findByExecutionOrdered(execution).stream()
+                .anyMatch(node -> NodeStatus.OUTCOME_UNKNOWN.name().equals(node.getStatus()));
     }
 
     private WorkflowDtos.VersionResponse resolveVersion(UUID workspaceId, UUID workflowId, UUID versionId) {

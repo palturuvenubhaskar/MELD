@@ -20,7 +20,12 @@ Use Spring Boot test support against a real PostgreSQL 16 instance for persisten
 Verify status codes, request validation, response schemas, authentication, authorization, pagination, filtering and consistent errors.
 
 ### Frontend tests
-Test authentication forms, agent creation/editing, workflow node creation/connection, validation messages, execution status and loading/empty/error states.
+Vitest + React Testing Library (jsdom) run with `npm test` in `frontend/`.
+Cover authentication forms, agent creation/editing, workflow node configuration
+and validation, execution status and loading/empty/error states. Assert the
+serialized node configuration matches the backend contract in
+`ARCHITECTURE.md` §8, and that a disabled control is distinguishable from a
+busy one.
 
 ### End-to-end tests
 Verify registration, workspace creation, provider configuration, agent testing, workflow creation, execution, log inspection and controlled failure/recovery.
@@ -102,19 +107,23 @@ Reject invalid transitions. Also verify:
 - Logs include timestamps and event types.
 - Workflow version and its agent settings snapshot are fixed for an execution.
 - Duplicate idempotency keys create no duplicate execution when the request hash matches; a different hash returns conflict.
+- Retrying a failed execution resumes from the failed node, does not replay completed nodes, and records a new node attempt.
 - Restart does not erase completed history.
 - Restart recovers pending work and handles expired leases according to the documented at-least-once policy.
 - Cancellation is persisted and takes effect at a safe node boundary.
 
-### Implemented coverage (M6)
+### Implemented coverage (M6–M8)
 
 | Suite | Covers |
 |---|---|
 | `WorkflowApiTest` (9) | CRUD, version creation, graph validation (`WORKFLOW_INVALID`), publishing, immutability of the old version, workspace scoping |
-| `ExecutionApiTest` (8) | `201` queueing, idempotent replay, `IDEMPOTENCY_CONFLICT`, unpublished version `409`, paged history/logs, immediate cancel of `PENDING`, `409` for finished, cross-workspace `404` |
-| `ExecutionWorkerTest` (8) | Sequential agent → tool → output run, settings snapshot, provider timeout mapping, egress block, cooperative cancel, `OUTCOME_UNKNOWN` on expired running lease, recovery of a completed-node lease, replayed execution |
+| `ExecutionApiTest` (11) | `201` queueing, idempotent replay, `IDEMPOTENCY_CONFLICT`, unpublished version `409`, paged history/logs, immediate cancel of `PENDING`, `409` for finished, cross-workspace `404`, retry of a failed run (`EXECUTION_RETRY_REQUESTED`), `EXECUTION_NOT_RETRYABLE` for non-failed runs, `OUTCOME_UNKNOWN_NOT_RETRYABLE` for uncertain outcomes, cross-workspace retry `404` (TC-020, TC-021) |
+| `ExecutionWorkerTest` (9) | Sequential agent → tool → output run, settings snapshot, provider timeout mapping, egress block, cooperative cancel, `OUTCOME_UNKNOWN` on expired running lease, recovery of a completed-node lease, replayed execution, retry resumes from the failed node without replaying completed nodes and records attempt `n + 1` (TC-020, TC-030) |
 | `ToolEgressGuardTest` (6) | HTTPS enforcement, blocked address classes and metadata hosts, save-time URL checks, redirect revalidation |
 | `PersistenceIntegrationTest` (12) | Schema constraints, claim/lease queries, cross-tenant foreign keys |
+| `nodeConfig.test.ts` (8) | Node configuration contract: `json_transform` requires a `mapping` object (not a `jqTemplate`), `http_get` requires a URL, JSON object parsing and actionable messages, editor-only `label` is not persisted (TC-013) |
+| `SettingsPage.test.tsx` (2) | Provider credential creation error is shown inside the dialog, and the page explains that a workspace is required instead of loading forever (TC-009, TC-010) |
+| `LoadingScreen.test.tsx` (2) | A disabled button keeps its label and is not `aria-busy`; a loading button shows the spinner and is disabled |
 
 Committed execution suites run with `@Transactional(propagation = NOT_SUPPORTED)`
 so the worker sees real committed rows; they use unique emails and workspace

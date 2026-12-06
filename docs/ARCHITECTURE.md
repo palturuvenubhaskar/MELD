@@ -253,6 +253,29 @@ Use DTOs at the API boundary. Do not expose JPA entities directly.
   execution records `cancelRequestedAt` and stops at the next node boundary.
   Finished executions return `409` `EXECUTION_NOT_CANCELLABLE`.
 
+### Execution Center, cancellation and retry (M8)
+
+- History and detail are read from the same workspace-scoped endpoints as M6:
+  `GET /workspaces/{workspaceId}/executions` (paged), `.../executions/{executionId}`
+  (status, input/output, per-node state) and `.../executions/{executionId}/logs`.
+  A cross-workspace execution is `404`.
+- The UI polls the detail endpoint every 2 s while the status is `PENDING` or
+  `RUNNING`, then stops. No SSE or WebSocket is required for the MVP.
+- `POST /workspaces/{workspaceId}/executions/{executionId}/retry` re-queues a
+  `FAILED` execution: status returns to `PENDING`, prior error/completion fields
+  and any stale `cancelRequestedAt` are cleared, and the worker resumes from the
+  first node without a saved output. Completed nodes are not replayed; the node
+  that failed records attempt `n + 1` (`TEST.md` TC-020).
+- Retry is refused with `409` `EXECUTION_NOT_RETRYABLE` when the execution has
+  not failed, and with `409` `OUTCOME_UNKNOWN_NOT_RETRYABLE` when the execution
+  or any node is `OUTCOME_UNKNOWN`. An uncertain external outcome must be
+  resolved by an operator first; it is never replayed automatically (`TC-021`,
+  `TC-030`).
+- The MVP retry path is safe because every shipped tool is read-only
+  (`json_transform`, `http_get`). Write-capable tools will add a stable
+  invocation key and an explicit retry policy before retry is enabled for them
+  (M9/P1).
+
 ## 8. Workflow execution design
 
 A workflow definition consists of:
@@ -260,6 +283,13 @@ A workflow definition consists of:
 - Directed edges describing execution order.
 - Input and output mappings.
 - A workflow version.
+
+Node configuration keys (M6):
+- `agent`: `agentId`, optional `inputTemplate`.
+- `tool`: `toolType`, plus `url` for `http_get` or `mapping` (output key to a dot
+  path in the node input, for example `{"summary": "data.summary"}`) for
+  `json_transform`. A `json_transform` node without a mapping is invalid.
+- `output`: `outputTemplate`.
 
 Execution flow (M6 implementation):
 1. Authenticate the request and verify workspace membership.

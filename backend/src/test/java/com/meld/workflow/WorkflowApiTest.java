@@ -268,6 +268,48 @@ class WorkflowApiTest extends ApiTestSupport {
     }
 
     @Test
+    void rejectsJsonTransformWithoutMapping() throws Exception {
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn("wf-tool-mapping@example.test", csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, "Workflow Tool Mapping");
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Mapping Agent", credentialId);
+        UUID workflowId = createWorkflow(owner, csrf, workspaceId, "Bad transform");
+
+        // The builder used to send a jqTemplate; the runtime only understands a
+        // mapping object, so accepting anything else silently passed input through.
+        String jqTemplate = """
+                {"nodes":[
+                   {"key":"a","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"t","type":"tool","config":{"toolType":"json_transform","jqTemplate":"{result: .data}"}}
+                 ],
+                 "edges":[{"source":"a","target":"t"}]}
+                """.formatted(agentId);
+        JsonNode missing = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), jqTemplate, 400));
+        assertThat(missing.get("code").asText()).isEqualTo("WORKFLOW_INVALID");
+        assertThat(missing.get("message").asText()).contains("mapping");
+
+        String emptyMapping = """
+                {"nodes":[
+                   {"key":"a","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"t","type":"tool","config":{"toolType":"json_transform","mapping":{}}}
+                 ],
+                 "edges":[{"source":"a","target":"t"}]}
+                """.formatted(agentId);
+        postJson(owner, csrf, versionUrl(workspaceId, workflowId), emptyMapping, 400);
+
+        String valid = """
+                {"nodes":[
+                   {"key":"a","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"t","type":"tool","config":{"toolType":"json_transform","mapping":{"summary":"data"}}}
+                 ],
+                 "edges":[{"source":"a","target":"t"}]}
+                """.formatted(agentId);
+        postJson(owner, csrf, versionUrl(workspaceId, workflowId), valid, 201);
+    }
+
+    @Test
     void memberCanReadAndCreateButOutsiderSeesNotFound() throws Exception {
         Cookie csrf = csrfCookie();
         MockHttpSession owner = signIn("wf-member-owner@example.test", csrf);

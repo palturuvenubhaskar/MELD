@@ -2,6 +2,7 @@ package com.meld.execution;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.meld.engine.domain.ExecutionStatus;
+import com.meld.engine.domain.NodeStatus;
 import com.meld.testsupport.ApiTestSupport;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,7 @@ class ExecutionApiTest extends ApiTestSupport {
 
     @Autowired private ExecutionRepository executions;
     @Autowired private ExecutionLogRepository executionLogs;
+    @Autowired private NodeExecutionRepository nodeExecutions;
     @Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     /**
@@ -178,6 +180,80 @@ class ExecutionApiTest extends ApiTestSupport {
     }
 
     @Test
+    void retryingAFailedExecutionRequeuesIt() throws Exception {
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("ex-retry"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Execution Retry"));
+        Fixture fixture = fixture(owner, csrf, workspaceId);
+
+        UUID executionId = UUID.fromString(contentAsTree(postJson(owner, csrf,
+                startUrl(workspaceId, fixture.workflowId()), "{}", 201)).get("id").asText());
+        Execution failed = executions.findById(executionId).orElseThrow();
+        failed.setStatus(ExecutionStatus.FAILED.name());
+        failed.setErrorCode("PROVIDER_TIMEOUT");
+        failed.setErrorMessage("The provider did not answer in time");
+        failed.setCompletedAt(java.time.Instant.now());
+        executions.saveAndFlush(failed);
+
+        JsonNode retried = contentAsTree(postJson(owner, csrf,
+                "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId + "/retry",
+                "{}", 200));
+        assertThat(retried.get("status").asText()).isEqualTo("PENDING");
+        assertThat(retried.get("errorCode").isNull()).isTrue();
+        assertThat(retried.get("completedAt").isNull()).isTrue();
+        assertThat(retried.get("startedAt").isNull()).isTrue();
+
+        JsonNode logs = contentAsTree(getJson(owner,
+                "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId + "/logs", 200));
+        assertThat(logs.get("items").findValuesAsText("eventType"))
+                .contains("EXECUTION_RETRY_REQUESTED");
+    }
+
+    @Test
+    void retryingAnUnknownOutcomeExecutionIsRejected() throws Exception {
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("ex-retry-unknown"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Execution Retry Unknown"));
+        Fixture fixture = fixture(owner, csrf, workspaceId);
+
+        UUID executionId = UUID.fromString(contentAsTree(postJson(owner, csrf,
+                startUrl(workspaceId, fixture.workflowId()), "{}", 201)).get("id").asText());
+        Execution failed = executions.findById(executionId).orElseThrow();
+        failed.setStatus(ExecutionStatus.FAILED.name());
+        failed.setErrorCode("OUTCOME_UNKNOWN");
+        failed.setCompletedAt(java.time.Instant.now());
+        executions.saveAndFlush(failed);
+
+        NodeExecution unknown = new NodeExecution(UUID.randomUUID(), failed,
+                "agent", NodeStatus.OUTCOME_UNKNOWN.name(), 1);
+        unknown.setInput("{}");
+        unknown.setStartedAt(java.time.Instant.now().minusSeconds(30));
+        unknown.setCompletedAt(java.time.Instant.now());
+        nodeExecutions.saveAndFlush(unknown);
+
+        JsonNode error = contentAsTree(postJson(owner, csrf,
+                "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId + "/retry",
+                "{}", 409));
+        assertThat(error.get("code").asText()).isEqualTo("OUTCOME_UNKNOWN_NOT_RETRYABLE");
+    }
+
+    @Test
+    void retryingANonFailedExecutionIsRejected() throws Exception {
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("ex-retry-pending"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Execution Retry Pending"));
+        Fixture fixture = fixture(owner, csrf, workspaceId);
+
+        UUID executionId = UUID.fromString(contentAsTree(postJson(owner, csrf,
+                startUrl(workspaceId, fixture.workflowId()), "{}", 201)).get("id").asText());
+
+        JsonNode error = contentAsTree(postJson(owner, csrf,
+                "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId + "/retry",
+                "{}", 409));
+        assertThat(error.get("code").asText()).isEqualTo("EXECUTION_NOT_RETRYABLE");
+    }
+
+    @Test
     void executionsAndLogsAreWorkspaceScoped() throws Exception {
         Cookie csrf = csrfCookie();
         MockHttpSession owner = signIn(uniqueEmail("ex-scope-owner"), csrf);
@@ -194,6 +270,9 @@ class ExecutionApiTest extends ApiTestSupport {
                 "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId + "/logs", 404);
         postJson(outsider, csrf,
                 "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId + "/cancel",
+                "{}", 404);
+        postJson(outsider, csrf,
+                "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId + "/retry",
                 "{}", 404);
         getJson(outsider, "/api/v1/workspaces/" + workspaceId + "/executions", 404);
     }

@@ -193,6 +193,24 @@ logging of pre-workspace auth events.
 - A failed node has a useful error explanation.
 - Retry behavior does not accidentally duplicate unsafe side effects.
 
+**Implementation notes (M8)**
+
+- `POST /workspaces/{workspaceId}/executions/{executionId}/retry` re-queues a
+  `FAILED` execution. The worker resumes from the first node without a saved
+  output, so completed nodes are not replayed and the failed node records a new
+  attempt. `EXECUTION_NOT_RETRYABLE` (`409`) rejects non-failed runs;
+  `OUTCOME_UNKNOWN_NOT_RETRYABLE` (`409`) blocks a node whose external outcome
+  is uncertain. Contract in `ARCHITECTURE.md` §7.
+- The Workflows page starts an execution with an optional JSON input and opens
+  its Execution Detail page, so a run can be launched and followed from the UI.
+- Execution Detail shows input/output, per-node attempts and errors, and logs.
+  It polls every 2 s while `PENDING`/`RUNNING`, stops on a terminal state, and
+  allows cooperative cancellation. History and detail list retry actions for
+  failed runs that are not `OUTCOME_UNKNOWN`.
+- Retry is intentionally limited to the MVP read-only tools; write-capable
+  tools stay out of scope until a stable invocation key and explicit retry
+  policy ship (M9/P1).
+
 ### Milestone 9 — Post-MVP advanced nodes
 
 **Deliverables**
@@ -259,14 +277,14 @@ logging of pre-workspace auth events.
 - [x] Register and sign in.
 - [x] Create a workspace.
 - [x] Configure one AI provider securely.
-- [ ] Restrict tools to approved destinations and read-only or low-risk actions.
+- [x] Restrict tools to approved destinations and read-only or low-risk actions.
 - [x] Create and test an agent.
-- [ ] Create and save a workflow.
-- [ ] Execute sequential nodes.
-- [ ] Persist execution and node status.
-- [ ] View execution history and logs.
-- [ ] Explain failures and support safe retries.
-- [ ] Cancel a workflow at a safe node boundary.
+- [x] Create and save a workflow.
+- [x] Execute sequential nodes.
+- [x] Persist execution and node status.
+- [x] View execution history and logs.
+- [x] Explain failures and support safe retries.
+- [x] Cancel a workflow at a safe node boundary.
 - [x] Enforce workspace-level authorization.
 
 ### Should have

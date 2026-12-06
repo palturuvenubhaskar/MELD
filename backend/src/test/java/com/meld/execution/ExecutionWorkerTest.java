@@ -63,11 +63,14 @@ class ExecutionWorkerTest extends ApiTestSupport {
     });
     private static final AtomicReference<String> MODE = new AtomicReference<>("success");
     private static final AtomicReference<String> LAST_BODY = new AtomicReference<>();
+    private static final java.util.concurrent.atomic.AtomicInteger REQUESTS =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     static {
         try {
             STUB = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             STUB.createContext("/v1/chat/completions", exchange -> {
+                REQUESTS.incrementAndGet();
                 LAST_BODY.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 int status = 200;
                 String body;
@@ -110,6 +113,7 @@ class ExecutionWorkerTest extends ApiTestSupport {
     void resetStub() {
         MODE.set("success");
         LAST_BODY.set(null);
+        REQUESTS.set(0);
     }
 
     @Autowired private ExecutionWorker worker;
@@ -368,6 +372,55 @@ class ExecutionWorkerTest extends ApiTestSupport {
 
         drainQueue();
         assertThat(reload(executionId).getStatus()).isEqualTo(ExecutionStatus.COMPLETED.name());
+    }
+
+    @Test
+    void retryingAFailedExecutionResumesWithoutReplayingCompletedNodes() throws Exception {
+        drainQueue();
+
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("worker-retry"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Worker Retry"));
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Retry Agent", credentialId);
+
+        UUID workflowId = publish(owner, csrf, workspaceId, """
+                [
+                  {"key":"agent","type":"agent","config":{"agentId":"%s","inputTemplate":"{{input.topic}}"}},
+                  {"key":"probe","type":"tool","config":{"toolType":"http_get","url":"https://localhost:9/probe"}},
+                  {"key":"out","type":"output","config":{"outputTemplate":{"x":"{{agent.output}}"}}}
+                ]
+                """.formatted(agentId), """
+                [{"source":"agent","target":"probe"},{"source":"probe","target":"out"}]
+                """);
+
+        UUID executionId = start(owner, csrf, workspaceId, workflowId, "{\"input\":{\"topic\":\"retry\"}}");
+        drainQueue();
+
+        Execution first = reload(executionId);
+        assertThat(first.getStatus()).isEqualTo(ExecutionStatus.FAILED.name());
+        assertThat(first.getErrorCode()).isEqualTo("TOOL_EGRESS_BLOCKED");
+
+        postJson(owner, csrf,
+                "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId + "/retry",
+                "{}", 200);
+        drainQueue();
+
+        Execution retried = reload(executionId);
+        assertThat(retried.getStatus()).isEqualTo(ExecutionStatus.FAILED.name());
+
+        List<NodeExecution> nodes = nodeExecutions.findByExecutionOrdered(retried);
+        assertThat(nodes).filteredOn(node -> node.getNodeKey().equals("agent"))
+                .singleElement()
+                .satisfies(node -> {
+                    assertThat(node.getStatus()).isEqualTo(NodeStatus.COMPLETED.name());
+                    assertThat(node.getAttemptNumber()).isEqualTo(1);
+                });
+        assertThat(nodes).filteredOn(node -> node.getNodeKey().equals("probe"))
+                .extracting(NodeExecution::getAttemptNumber)
+                .containsExactly(1, 2);
+        // The completed agent node was not replayed: the provider saw one call.
+        assertThat(REQUESTS.get()).isEqualTo(1);
     }
 
     @Test

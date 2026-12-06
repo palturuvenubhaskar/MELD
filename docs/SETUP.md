@@ -164,6 +164,17 @@ Repeating the same `idempotencyKey` with the same version and input returns the
 original execution. Reusing it with different content returns
 `409 IDEMPOTENCY_CONFLICT`.
 
+Cancellation is cooperative and takes effect at the next node boundary. Retry
+re-queues a failed run; it resumes from the failed node and never replays a node
+whose external outcome is unknown:
+
+```powershell
+# Running: records cancelRequestedAt and stops at the next node boundary.
+Invoke-RestMethod "$base/workspaces/$($ws.id)/executions/$($run.id)/cancel" -Method Post -WebSession $s -Headers $h
+# Failed only: returns 409 EXECUTION_NOT_RETRYABLE otherwise.
+Invoke-RestMethod "$base/workspaces/$($ws.id)/executions/$($run.id)/retry"  -Method Post -WebSession $s -Headers $h
+```
+
 Execution and tool settings (defaults shown):
 
 | Variable | Default | Purpose |
@@ -247,4 +258,4 @@ harness), but do not let it delay the engine.
 - [x] `.env` with real credentials and generated encryption key
 - [x] `backend/` scaffold builds and starts (M6)
 - [x] Flyway migration applies to a clean `meld` (10 migrations V1–V10)
-- [ ] `frontend/` scaffold builds (M7 next)
+- [x] `frontend/` scaffold builds (M7) and Execution Center retry/cancel wired (M8)

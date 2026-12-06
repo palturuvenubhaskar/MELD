@@ -8,7 +8,10 @@ Stack (fixed by `docs/ARCHITECTURE.md`): Java 21 + Spring Boot 3 + Maven,
 PostgreSQL + Flyway, React 19 + TypeScript + Vite + Tailwind + React Flow
 (`@xyflow/react`). Modular monolith. **Backend is at M6** (auth, workspaces,
 providers, agents, workflow versions, durable execution, tool egress).
-Frontend (`frontend/`) not yet scaffolded — Milestone 7 next.
+Frontend (`frontend/`) is scaffolded through M7 (auth, agents, visual workflow
+builder). **M8 (Execution Center and debugging)** is implemented: execution
+history, detail, per-node state and logs, polling, cooperative cancellation,
+and safe retry.
 
 ---
 

@@ -80,6 +80,14 @@ public class ExecutionController {
         return executionService.cancel(currentUserId(authentication), workspaceId, executionId);
     }
 
+    @PostMapping("/executions/{executionId}/retry")
+    public ExecutionDtos.ExecutionResponse retry(
+            @PathVariable UUID workspaceId,
+            @PathVariable UUID executionId,
+            Authentication authentication) {
+        return executionService.retry(currentUserId(authentication), workspaceId, executionId);
+    }
+
     private static UUID currentUserId(Authentication authentication) {
         return MeldUserPrincipal.current(authentication).getId();
     }

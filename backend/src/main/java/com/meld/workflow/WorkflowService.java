@@ -294,6 +294,13 @@ public class WorkflowService {
             String url = config.path("url").asText("");
             egressGuard.validateForSave(url);
         }
+        if ("json_transform".equals(toolType)) {
+            JsonNode mapping = config.get("mapping");
+            if (mapping == null || !mapping.isObject() || mapping.isEmpty()) {
+                throw WorkflowGraphValidator.invalid(
+                        "A json_transform tool requires a non-empty mapping object");
+            }
+        }
         ObjectNode node = (ObjectNode) config.deepCopy();
         node.put("toolType", toolType);
         return node;

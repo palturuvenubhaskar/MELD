@@ -323,8 +323,14 @@ leases: without a `RUNNING` node the row returns to `PENDING` (completed nodes
 resume from their saved output), and with one it becomes `FAILED` /
 `OUTCOME_UNKNOWN`. Recovery takes a write lock on each expired row (skip
 locked), so two instances cannot both decide the fate of one execution.
-`attempt_number` stays 1 in the MVP; a future retry inserts
-attempt `n + 1` for the same `node_key`.
+`attempt_number` is 1 on the first run; M8 retry re-queues the same execution
+(status back to `PENDING`) and the worker inserts attempt `n + 1` for the node
+that failed. Completed nodes are skipped because their saved output is reused,
+and an `OUTCOME_UNKNOWN` node blocks retry until an operator resolves it.
+Retrying clears `started_at`, `completed_at`, `error_code`, `error_message`,
+`output` and any stale `cancel_requested_at`; node history is never deleted.
+No migration is needed for retry: it reuses the existing columns and the
+`(execution_id, node_key, attempt_number)` unique key.
 
 ### execution_logs, approvals and usage_records
 
