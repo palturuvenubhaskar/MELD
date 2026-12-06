@@ -6,12 +6,25 @@
  *   agent          -> agentId, inputTemplate
  *   tool(http_get) -> toolType, url
  *   tool(json_transform) -> toolType, mapping (output key -> dot path, e.g. {"summary": "data.summary"})
+ *   condition      -> path, operator, optional value
  *   output         -> outputTemplate
  *
  * Editor-only values such as the node label must never be sent as config.
  */
 
-export type WorkflowNodeKind = 'agent' | 'tool' | 'output';
+export type WorkflowNodeKind = 'agent' | 'tool' | 'condition' | 'output';
+
+export const CONDITION_OPERATORS = [
+  'equals',
+  'not_equals',
+  'contains',
+  'exists',
+  'is_empty',
+  'gt',
+  'lt',
+] as const;
+
+export type ConditionOperator = (typeof CONDITION_OPERATORS)[number];
 
 export type NodeConfig = Record<string, unknown>;
 
@@ -62,6 +75,20 @@ export function validateNodeConfig(kind: WorkflowNodeKind, config: NodeConfig): 
           : ['JSON Transform needs a mapping object'];
       }
       return [`Unsupported tool type: ${String(toolType)}`];
+    }
+
+    case 'condition': {
+      const errors: string[] = [];
+      if (typeof config.path !== 'string' || !config.path.trim()) {
+        errors.push('Condition path is required');
+      }
+      const operator = config.operator;
+      if (typeof operator !== 'string' || !CONDITION_OPERATORS.includes(operator as ConditionOperator)) {
+        errors.push('Condition operator is required');
+      } else if (operator !== 'exists' && (config.value === undefined || config.value === null)) {
+        errors.push('Condition value is required');
+      }
+      return errors;
     }
 
     case 'output':

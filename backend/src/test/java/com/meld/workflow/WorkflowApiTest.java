@@ -231,6 +231,88 @@ class WorkflowApiTest extends ApiTestSupport {
     }
 
     @Test
+    void conditionNodeCanBranchIntoTwoLabeledPaths() throws Exception {
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn("wf-condition@example.test", csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, "Workflow Condition");
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Condition Agent", credentialId);
+        UUID workflowId = createWorkflow(owner, csrf, workspaceId, "Conditional flow");
+
+        String body = """
+                {"publish":true,
+                 "nodes":[
+                   {"key":"agent","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"check","type":"condition",
+                    "config":{"path":"previous.output","operator":"equals","value":"stub answer"}},
+                   {"key":"yes","type":"output","config":{"outputTemplate":{"branch":"yes"}}},
+                   {"key":"no","type":"output","config":{"outputTemplate":{"branch":"no"}}}
+                 ],
+                 "edges":[
+                   {"source":"agent","target":"check"},
+                   {"source":"check","target":"yes","condition":{"branch":"true"}},
+                   {"source":"check","target":"no","condition":{"branch":"false"}}
+                 ]}
+                """.formatted(agentId);
+
+        JsonNode version = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), body, 201));
+        assertThat(nodeConfig(version, "check").get("operator").asText()).isEqualTo("equals");
+        assertThat(version.get("edges")).hasSize(3);
+        assertThat(version.get("edges").toString()).contains("\"branch\":\"true\"")
+                .contains("\"branch\":\"false\"");
+    }
+
+    @Test
+    void rejectsConditionEdgesWithoutAUniqueBranch() throws Exception {
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn("wf-condition-invalid@example.test", csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, "Workflow Condition Invalid");
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Invalid Condition Agent", credentialId);
+        UUID workflowId = createWorkflow(owner, csrf, workspaceId, "Invalid conditional flow");
+
+        String missingBranch = """
+                {"nodes":[
+                   {"key":"agent","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"check","type":"condition","config":{"path":"previous.output","operator":"exists"}},
+                   {"key":"out","type":"output","config":{"outputTemplate":{"x":"yes"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"check"},{"source":"check","target":"out"}]}
+                """.formatted(agentId);
+        JsonNode error = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), missingBranch, 400));
+        assertThat(error.get("code").asText()).isEqualTo("WORKFLOW_INVALID");
+        assertThat(error.get("message").asText()).contains("branch");
+
+        String duplicateTrue = """
+                {"nodes":[
+                   {"key":"agent","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"check","type":"condition","config":{"path":"previous.output","operator":"exists"}},
+                   {"key":"a","type":"output","config":{"outputTemplate":{"x":"a"}}},
+                   {"key":"b","type":"output","config":{"outputTemplate":{"x":"b"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"check"},
+                          {"source":"check","target":"a","condition":{"branch":"true"}},
+                          {"source":"check","target":"b","condition":{"branch":"true"}}]}
+                """.formatted(agentId);
+        JsonNode duplicate = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), duplicateTrue, 400));
+        assertThat(duplicate.get("message").asText()).contains("more than one");
+
+        String conditionalFromAgent = """
+                {"nodes":[
+                   {"key":"agent","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"out","type":"output","config":{"outputTemplate":{"x":"yes"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"out","condition":{"branch":"true"}}]}
+                """.formatted(agentId);
+        JsonNode wrongSource = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), conditionalFromAgent, 400));
+        assertThat(wrongSource.get("message").asText()).contains("condition node");
+    }
+
+    @Test
     void rejectsUnsupportedNodeTypeAndBadToolDestination() throws Exception {
         Cookie csrf = csrfCookie();
         MockHttpSession owner = signIn("wf-node-type@example.test", csrf);

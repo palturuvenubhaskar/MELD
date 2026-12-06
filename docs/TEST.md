@@ -117,9 +117,9 @@ Reject invalid transitions. Also verify:
 
 | Suite | Covers |
 |---|---|
-| `WorkflowApiTest` (10) | CRUD, version creation, graph validation (`WORKFLOW_INVALID`), publishing, immutability of the old version, workspace scoping |
+| `WorkflowApiTest` (12) | CRUD, version creation, graph validation (`WORKFLOW_INVALID`), condition branch labels, publishing, immutability of the old version, workspace scoping |
 | `ExecutionApiTest` (11) | `201` queueing, idempotent replay, `IDEMPOTENCY_CONFLICT`, unpublished version `409`, paged history/logs, immediate cancel of `PENDING`, `409` for finished, cross-workspace `404`, retry of a failed run (`EXECUTION_RETRY_REQUESTED`), `EXECUTION_NOT_RETRYABLE` for non-failed runs, `OUTCOME_UNKNOWN_NOT_RETRYABLE` for uncertain outcomes, cross-workspace retry `404` (TC-020, TC-021) |
-| `ExecutionWorkerTest` (9) | Sequential agent → tool → output run, settings snapshot, provider timeout mapping, egress block, cooperative cancel, `OUTCOME_UNKNOWN` on expired running lease, recovery of a completed-node lease, replayed execution, retry resumes from the failed node without replaying completed nodes and records attempt `n + 1` (TC-020, TC-030) |
+| `ExecutionWorkerTest` (10) | Sequential agent → tool → output run, settings snapshot, condition branch selection, provider timeout mapping, egress block, cooperative cancel, `OUTCOME_UNKNOWN` on expired running lease, recovery of a completed-node lease, replayed execution, retry resumes from the failed node without replaying completed nodes and records attempt `n + 1` (TC-020, TC-030) |
 | `ToolEgressGuardTest` (6) | HTTPS enforcement, blocked address classes and metadata hosts, save-time URL checks, redirect revalidation |
 | `PersistenceIntegrationTest` (12) | Schema constraints, claim/lease queries, cross-tenant foreign keys |
 | `nodeConfig.test.ts` (8) | Node configuration contract: `json_transform` requires a `mapping` object (not a `jqTemplate`), `http_get` requires a URL, JSON object parsing and actionable messages, editor-only `label` is not persisted (TC-013) |
@@ -128,7 +128,7 @@ Reject invalid transitions. Also verify:
 
 The table names the milestone-focused suites; auth, workspace, agent, agent-run,
 provider-credential, secret-cipher, baseline-migration and health suites add 64
-more backend tests. Totals as of M8: **112 backend tests in 13 suites, 12
+more backend tests. Totals as of M9: **115 backend tests in 13 suites, 13
 frontend tests in 3 files**.
 
 Committed execution suites run with `@Transactional(propagation = NOT_SUPPORTED)`

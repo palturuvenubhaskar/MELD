@@ -422,6 +422,56 @@ class ExecutionWorkerTest extends ApiTestSupport {
     }
 
     @Test
+    void conditionRunsOnlyTheMatchingBranch() throws Exception {
+        drainQueue();
+
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("worker-condition"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Worker Condition"));
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Branching Agent", credentialId);
+
+        UUID workflowId = publish(owner, csrf, workspaceId, """
+                [
+                  {"key":"agent","type":"agent","config":{"agentId":"%s","inputTemplate":"{{input.topic}}"}},
+                  {"key":"check","type":"condition",
+                   "config":{"path":"input.topic","operator":"equals","value":"yes"}},
+                  {"key":"yes","type":"output","config":{"outputTemplate":{"branch":"yes"}}},
+                  {"key":"no","type":"output","config":{"outputTemplate":{"branch":"no"}}}
+                ]
+                """.formatted(agentId), """
+                [
+                  {"source":"agent","target":"check"},
+                  {"source":"check","target":"yes","condition":{"branch":"true"}},
+                  {"source":"check","target":"no","condition":{"branch":"false"}}
+                ]
+                """);
+
+        UUID yesExecution = start(owner, csrf, workspaceId, workflowId, "{\"input\":{\"topic\":\"yes\"}}");
+        drainQueue();
+
+        Execution yes = reload(yesExecution);
+        assertThat(yes.getStatus()).isEqualTo(ExecutionStatus.COMPLETED.name());
+        assertThat(objectMapper.readTree(yes.getOutput()).get("branch").asText()).isEqualTo("yes");
+        assertThat(nodeExecutions.findByExecutionOrdered(yes))
+                .extracting(NodeExecution::getNodeKey)
+                .containsExactly("agent", "check", "yes");
+
+        UUID noExecution = start(owner, csrf, workspaceId, workflowId, "{\"input\":{\"topic\":\"no\"}}");
+        drainQueue();
+
+        Execution no = reload(noExecution);
+        assertThat(no.getStatus()).isEqualTo(ExecutionStatus.COMPLETED.name());
+        assertThat(objectMapper.readTree(no.getOutput()).get("branch").asText()).isEqualTo("no");
+        assertThat(nodeExecutions.findByExecutionOrdered(no))
+                .extracting(NodeExecution::getNodeKey)
+                .containsExactly("agent", "check", "no");
+        assertThat(executionLogs.findByExecution(no, PageRequest.of(0, 100)).getContent())
+                .extracting(ExecutionLog::getEventType)
+                .contains("NODE_COMPLETED");
+    }
+
+    @Test
     void simultaneousStartsWithTheSameKeyCreateOneExecution() throws Exception {
         drainQueue();
 

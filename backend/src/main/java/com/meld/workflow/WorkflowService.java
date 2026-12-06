@@ -32,8 +32,10 @@ import java.util.UUID;
 @Service
 public class WorkflowService {
 
-    private static final Set<String> NODE_TYPES = Set.of("agent", "tool", "output");
+    private static final Set<String> NODE_TYPES = Set.of("agent", "tool", "output", "condition");
     private static final Set<String> TOOL_TYPES = Set.of("http_get", "json_transform");
+    private static final Set<String> CONDITION_OPERATORS = Set.of(
+            "equals", "not_equals", "contains", "exists", "is_empty", "gt", "lt");
 
     private final WorkflowRepository workflows;
     private final WorkflowVersionRepository versions;
@@ -210,7 +212,7 @@ public class WorkflowService {
                 .toList();
         List<WorkflowRunDefinition.RunEdge> runEdges = edges.findByWorkflowVersionId(version.getId()).stream()
                 .map(edge -> new WorkflowRunDefinition.RunEdge(
-                        edge.getSourceNodeKey(), edge.getTargetNodeKey()))
+                        edge.getSourceNodeKey(), edge.getTargetNodeKey(), readJson(edge.getCondition())))
                 .toList();
         return new WorkflowRunDefinition(version.getWorkflow().getId(), version.getId(),
                 version.getVersionNumber(), runNodes, runEdges);
@@ -250,6 +252,7 @@ public class WorkflowService {
             case "agent" -> agentConfiguration(workspaceId, config);
             case "tool" -> toolConfiguration(config);
             case "output" -> outputConfiguration(config);
+            case "condition" -> conditionConfiguration(config);
             default -> throw WorkflowGraphValidator.invalid("Unsupported node type: " + type);
         };
     }
@@ -311,6 +314,35 @@ public class WorkflowService {
             throw WorkflowGraphValidator.invalid("An output node requires outputTemplate");
         }
         return config.deepCopy();
+    }
+
+    /**
+     * Condition nodes evaluate one comparison against the node input. The
+     * small operator set is deliberately declarative: no expressions, no
+     * scripts, and no code execution in the backend JVM.
+     */
+    private JsonNode conditionConfiguration(JsonNode config) {
+        String path = config.path("path").asText("").trim();
+        if (path.isEmpty()) {
+            throw WorkflowGraphValidator.invalid("A condition node requires a path");
+        }
+        String operator = config.path("operator").asText("").trim().toLowerCase(Locale.ROOT);
+        if (!CONDITION_OPERATORS.contains(operator)) {
+            throw WorkflowGraphValidator.invalid("Unsupported condition operator: " + operator);
+        }
+        if (!"exists".equals(operator)) {
+            JsonNode value = config.get("value");
+            if (value == null || value.isNull()) {
+                throw WorkflowGraphValidator.invalid("Condition operator '" + operator + "' requires a value");
+            }
+        }
+        ObjectNode node = mapper.createObjectNode();
+        node.put("path", path);
+        node.put("operator", operator);
+        if (config.hasNonNull("value")) {
+            node.set("value", config.get("value"));
+        }
+        return node;
     }
 
     private Workflow requireWorkflow(UUID workspaceId, UUID workflowId) {

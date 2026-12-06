@@ -225,10 +225,12 @@ Use DTOs at the API boundary. Do not expose JPA entities directly.
 - A workflow is metadata only. All definition state lives in an immutable
   version: `POST /workspaces/{workspaceId}/workflows/{workflowId}/versions`
   creates the next version together with its nodes and edges in one request.
-- Node types are `agent`, `tool` and `output`. The MVP engine is sequential, so
-  a version must be one unbranched chain: unique node keys, exactly one start
-  node, at most one outgoing edge per node, every node reachable, and no cycles.
-  Violations return `400` with code `WORKFLOW_INVALID`.
+- Node types are `agent`, `tool`, `condition` and `output`. The engine still
+  runs one active path at a time: every node has at most one outgoing edge,
+  except a `condition` node, which has at most one `true` and one `false` edge
+  (`condition.branch`). A version needs unique node keys, exactly one start
+  node, every node reachable and no cycles; violations return `400` with code
+  `WORKFLOW_INVALID`. Unselected branches are not executed.
 - `publish: true` sets `published_at` and marks the workflow `PUBLISHED`.
   Executions require a published version: without `versionId` the latest
   published version is used, and an unpublished version returns `409`
@@ -289,7 +291,15 @@ Node configuration keys (M6):
 - `tool`: `toolType`, plus `url` for `http_get` or `mapping` (output key to a dot
   path in the node input, for example `{"summary": "data.summary"}`) for
   `json_transform`. A `json_transform` node without a mapping is invalid.
+- `condition`: `path` (dot path into the node input, such as `previous.output`
+  or `input.topic`), `operator` (`equals`, `not_equals`, `contains`, `exists`,
+  `is_empty`, `gt`, `lt`) and `value` (a JSON scalar, omitted for `exists`).
+  The comparison is declarative; no expression language or code execution.
 - `output`: `outputTemplate`.
+
+Condition evaluation records `{"result": true|false}` as the node output and
+follows the edge whose `condition.branch` matches. If no branch matches, the
+active path ends and the execution completes with the condition output.
 
 Execution flow (M6 implementation):
 1. Authenticate the request and verify workspace membership.

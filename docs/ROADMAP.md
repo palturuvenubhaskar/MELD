@@ -230,6 +230,13 @@ logging of pre-workspace auth events.
 - Paused approvals can be decided by an authorized user.
 - Branch and approval behavior is versioned and tested.
 
+**Implementation notes (M9)**
+
+- `condition` nodes evaluate a declarative comparison (`path`, `operator`,
+  `value`) and follow the outgoing edge labelled with the matching
+  `condition.branch`. The version graph is still a DAG with one active path:
+  unselected branches are never executed. Contract in `ARCHITECTURE.md` §8.
+
 ### Milestone 10 — Post-MVP integrations and scheduling
 
 **Deliverables**

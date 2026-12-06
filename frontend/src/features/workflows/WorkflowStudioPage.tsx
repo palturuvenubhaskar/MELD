@@ -21,12 +21,18 @@ import {
   NodeProps,
   EdgeProps,
   getBezierPath,
+  EdgeLabelRenderer,
 } from '@xyflow/react';
 import { useWorkspace } from '@/features/workspace/WorkspaceContext';
 import { api } from '@/lib/api';
 import { useAgents } from '@/hooks/useAgents';
 import { LoadingButton, LoadingScreen } from '@/components/LoadingScreen';
-import { parseJsonObject, toBackendConfig, validateNodeConfig } from './nodeConfig';
+import {
+  CONDITION_OPERATORS,
+  parseJsonObject,
+  toBackendConfig,
+  validateNodeConfig,
+} from './nodeConfig';
 import { 
   SaveIcon, 
   PlayCircleIcon, 
@@ -38,12 +44,13 @@ import {
   DatabaseIcon, 
   ServerIcon, 
   CpuIcon, 
+  GitBranchIcon,
   ArrowRightIcon,
   ArrowLeftIcon
 } from '@/components/icons';
 
 // Node types
-type WorkflowNodeType = 'agent' | 'tool' | 'output';
+type WorkflowNodeType = 'agent' | 'tool' | 'condition' | 'output';
 
 interface WorkflowNodeData {
   label: string;
@@ -182,7 +189,50 @@ const OutputNode = memo(function OutputNode({ data, isConnectable }: NodeProps<W
   );
 });
 
-// Custom edge with animation
+const ConditionNode = memo(function ConditionNode({ data, isConnectable }: NodeProps<WorkflowNode>) {
+  const errors = data.validationErrors ?? [];
+  const config = data.config as Record<string, unknown>;
+  return (
+    <>
+      <Handle type="target" position={Position.Top} isConnectable={isConnectable} id="input" />
+      <div className={`workflow-node condition-node ${errors.length > 0 ? 'has-errors' : ''}`}>
+        <div className="node-header">
+          <div className="node-icon condition">
+            <GitBranchIcon className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <div className="node-title-area">
+            <span className="node-type-badge condition">Condition</span>
+            <span className="node-label">{data.label || 'Condition'}</span>
+          </div>
+        </div>
+        <div className="node-config-preview">
+          {Boolean(config.path) && (
+            <span className="config-item">
+              <GitBranchIcon className="w-3 h-3" aria-hidden="true" />
+              {String(config.path)}
+            </span>
+          )}
+          {Boolean(config.operator) && (
+            <span className="config-item">{String(config.operator)}</span>
+          )}
+        </div>
+        {errors.length > 0 && (
+          <div className="node-errors" role="alert">
+            {errors.map((err, i) => (
+              <div key={i} className="error-item">
+                <AlertCircleIcon className="w-3 h-3" aria-hidden="true" />
+                <span>{err}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <Handle type="source" position={Position.Bottom} isConnectable={isConnectable} id="output" />
+    </>
+  );
+});
+
+// Custom edge with animation and a condition branch label
 const AnimatedEdge = memo(function AnimatedEdge({ 
   id, 
   sourceX, 
@@ -191,12 +241,14 @@ const AnimatedEdge = memo(function AnimatedEdge({
   targetY, 
   sourcePosition, 
   targetPosition, 
-  markerEnd 
+  markerEnd,
+  data,
 }: EdgeProps) {
-  const [path] = getBezierPath({
+  const [path, labelX, labelY] = getBezierPath({
     sourceX, sourceY, sourcePosition,
     targetX, targetY, targetPosition,
   });
+  const branch = (data as { condition?: { branch?: string } } | undefined)?.condition?.branch;
 
   return (
     <>
@@ -210,6 +262,19 @@ const AnimatedEdge = memo(function AnimatedEdge({
         className="edge-path"
         style={{ stroke: '#94a3b8', strokeDasharray: '8 4', animation: 'dash 1s linear infinite' }}
       />
+      {branch && (
+        <EdgeLabelRenderer>
+          <div
+            className="edge-branch-label nodrag nopan"
+            style={{
+              position: 'absolute',
+              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+            }}
+          >
+            {branch}
+          </div>
+        </EdgeLabelRenderer>
+      )}
       <defs>
         <marker id="arrowhead" markerWidth={10} markerHeight={7} refX={9} refY={3.5} orient="auto">
           <path d="M0,0 L0,7 L9,3.5 Z" fill="#94a3b8" />
@@ -232,6 +297,7 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
   const [errors, setErrors] = useState<string[]>([]);
   const [outputText, setOutputText] = useState('');
   const [mappingText, setMappingText] = useState('');
+  const [conditionValueText, setConditionValueText] = useState('');
 
   useEffect(() => {
     if (!node) return;
@@ -243,6 +309,16 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
     if (node.data.type === 'tool') {
       const mapping = node.data.config.mapping;
       setMappingText(mapping && typeof mapping === 'object' ? JSON.stringify(mapping, null, 2) : '');
+    }
+    if (node.data.type === 'condition') {
+      const value = node.data.config.value;
+      setConditionValueText(
+        value === undefined || value === null
+          ? ''
+          : typeof value === 'string'
+            ? value
+            : JSON.stringify(value)
+      );
     }
   }, [node]);
 
@@ -277,6 +353,26 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
       nextConfig = { ...nextConfig, outputTemplate: parsed.value };
     }
 
+    if (node.data.type === 'condition') {
+      const operator = typeof config.operator === 'string' ? config.operator : '';
+      nextConfig = {
+        path: typeof config.path === 'string' ? config.path.trim() : '',
+        operator,
+      };
+      if (operator !== 'exists') {
+        const raw = conditionValueText.trim();
+        if (!raw) {
+          setErrors(['Condition value is required']);
+          return;
+        }
+        try {
+          nextConfig.value = JSON.parse(raw);
+        } catch {
+          nextConfig.value = conditionValueText;
+        }
+      }
+    }
+
     const errs = validateNodeConfig(node.data.type, nextConfig);
     if (errs.length > 0) {
       setErrors(errs);
@@ -294,6 +390,7 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
           <h2 id="config-title" className="text-lg font-semibold text-gray-900 flex items-center gap-2">
             {node.data.type === 'agent' && <SparklesIcon className="w-5 h-5 text-primary-600" />}
             {node.data.type === 'tool' && <CpuIcon className="w-5 h-5 text-purple-600" />}
+            {node.data.type === 'condition' && <GitBranchIcon className="w-5 h-5 text-amber-600" />}
             {node.data.type === 'output' && <DatabaseIcon className="w-5 h-5 text-green-600" />}
             Configure {node.data.label || node.data.type}
           </h2>
@@ -405,6 +502,62 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
               </>
             )}
 
+            {node.data.type === 'condition' && (
+              <>
+                <div>
+                  <label htmlFor="condition-path" className="label">Path <span className="text-red-500">*</span></label>
+                  <input
+                    id="condition-path"
+                    type="text"
+                    value={(config.path as string) || ''}
+                    onChange={(e) => setConfig({ ...config, path: e.target.value })}
+                    className="input font-mono text-sm"
+                    placeholder="previous.output"
+                    required
+                  />
+                  <p className="mt-1 text-xs text-gray-500">
+                    Dot path into the node input: <code>previous.output</code>, <code>input.topic</code>,{' '}
+                    <code>nodes.agent.output</code>.
+                  </p>
+                </div>
+                <div>
+                  <label htmlFor="condition-operator" className="label">Operator <span className="text-red-500">*</span></label>
+                  <select
+                    id="condition-operator"
+                    value={(config.operator as string) || 'equals'}
+                    onChange={(e) => setConfig({ ...config, operator: e.target.value })}
+                    className="input"
+                    required
+                  >
+                    {CONDITION_OPERATORS.map((operator) => (
+                      <option key={operator} value={operator}>{operator}</option>
+                    ))}
+                  </select>
+                </div>
+                {config.operator !== 'exists' && (
+                  <div>
+                    <label htmlFor="condition-value" className="label">Value <span className="text-red-500">*</span></label>
+                    <input
+                      id="condition-value"
+                      type="text"
+                      value={conditionValueText}
+                      onChange={(e) => setConditionValueText(e.target.value)}
+                      className="input font-mono text-sm"
+                      placeholder={'"approved" or 3 or true'}
+                      required
+                    />
+                    <p className="mt-1 text-xs text-gray-500">
+                      JSON scalar. Text without quotes is treated as a string.
+                    </p>
+                  </div>
+                )}
+                <p className="text-xs text-gray-500">
+                  Connect the source handle twice: the first edge is the <strong>true</strong> branch,
+                  the second is <strong>false</strong>. Only the matching branch runs.
+                </p>
+              </>
+            )}
+
             {node.data.type === 'output' && (
               <div>
                 <label htmlFor="output-template" className="label">Output template <span className="text-red-500">*</span></label>
@@ -471,17 +624,30 @@ function injectStudioStyles() {
       .workflow-node.has-errors { border-color: #fca5a5; }
       .workflow-node.agent-node { border-top: 4px solid #0ea5e9; }
       .workflow-node.tool-node { border-top: 4px solid #a855f7; }
+      .workflow-node.condition-node { border-top: 4px solid #f59e0b; }
       .workflow-node.output-node { border-top: 4px solid #22c55e; }
       .node-header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
       .node-icon { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
       .agent-node .node-icon { background: #eff6ff; color: #0ea5e9; }
       .tool-node .node-icon { background: #f5f3ff; color: #a855f7; }
+      .condition-node .node-icon { background: #fffbeb; color: #d97706; }
       .output-node .node-icon { background: #f0fdf4; color: #22c55e; }
       .node-title-area { display: flex; flex-direction: column; min-width: 0; }
       .node-type-badge { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; padding: 2px 6px; border-radius: 4px; width: fit-content; }
       .agent-node .node-type-badge { background: #dbeafe; color: #1e40af; }
       .tool-node .node-type-badge { background: #ede9fe; color: #6b21a8; }
+      .condition-node .node-type-badge { background: #fef3c7; color: #92400e; }
       .output-node .node-type-badge { background: #dcfce7; color: #166534; }
+      .edge-branch-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: #92400e;
+        background: #fef3c7;
+        border: 1px solid #fcd34d;
+        border-radius: 9999px;
+        padding: 1px 8px;
+        pointer-events: none;
+      }
       .node-label { font-weight: 500; color: #1e293b; truncate; font-size: 14px; }
       .node-config-preview { padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 8px; }
       .config-item { font-size: 11px; color: #64748b; display: flex; align-items: center; gap: 4px; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; }
@@ -554,7 +720,7 @@ export function WorkflowStudioPage() {
         target: e.target,
         type: 'animated' as const,
         markerEnd: { type: MarkerType.ArrowClosed },
-        data: {},
+        data: e.condition ? { condition: e.condition } : {},
       }));
       setNodes(loadedNodes);
       setEdges(loadedEdges);
@@ -589,20 +755,37 @@ export function WorkflowStudioPage() {
   const onConnect = useCallback((connection: Connection) => {
     // Prevent self-connections
     if (connection.source === connection.target) return;
-    // Prevent multiple outgoing edges from same source (MVP is sequential chain)
+    const sourceNode = nodes.find(n => n.id === connection.source);
+    if (!sourceNode) return;
     const existingOutgoing = edges.filter(e => e.source === connection.source);
+
+    if (sourceNode.data.type === 'condition') {
+      // A condition has at most one true and one false branch.
+      if (existingOutgoing.length >= 2) return;
+      const used = new Set(
+        existingOutgoing
+          .map(e => (e.data?.condition as { branch?: string } | undefined)?.branch)
+          .filter(Boolean)
+      );
+      const branch = used.has('true') ? 'false' : 'true';
+      setEdges(eds => addEdge({
+        ...connection,
+        type: 'animated',
+        markerEnd: { type: MarkerType.ArrowClosed },
+        data: { condition: { branch } },
+      }, eds));
+      return;
+    }
+
+    // Every other node has at most one outgoing edge.
     if (existingOutgoing.length > 0) return;
-    // Prevent multiple incoming edges to same target
-    const existingIncoming = edges.filter(e => e.target === connection.target);
-    if (existingIncoming.length > 0) return;
-    
     setEdges(eds => addEdge({
       ...connection,
       type: 'animated',
       markerEnd: { type: MarkerType.ArrowClosed },
       data: {},
     }, eds));
-  }, [edges, setEdges]);
+  }, [edges, nodes, setEdges]);
 
   const isValidConnection = useCallback((connection: Connection | WorkflowEdge) => {
     if (connection.source === connection.target) return false;
@@ -668,6 +851,25 @@ export function WorkflowStudioPage() {
     nodes.forEach(node => {
       const nodeErrs = validateNodeConfig(node.data.type, node.data.config);
       if (nodeErrs.length > 0) errs[node.id] = nodeErrs;
+    });
+
+    // Condition nodes must have labelled, unique branches.
+    nodes.filter(node => node.data.type === 'condition').forEach(node => {
+      const outgoing = edges.filter(e => e.source === node.id);
+      const branches = outgoing
+        .map(e => (e.data?.condition as { branch?: string } | undefined)?.branch)
+        .filter(Boolean);
+      const problems = errs[node.id] ? [...errs[node.id]] : [];
+      if (outgoing.length === 0) {
+        problems.push('Connect at least one condition branch');
+      }
+      if (outgoing.length > 2) {
+        problems.push('A condition allows at most two branches');
+      }
+      if (new Set(branches).size !== branches.length) {
+        problems.push('Each branch label must be used once');
+      }
+      if (problems.length > 0) errs[node.id] = problems;
     });
 
     // Check for cycles and connectivity (simple check)
@@ -761,6 +963,7 @@ export function WorkflowStudioPage() {
   const nodeTypes = useMemo<NodeTypes>(() => ({
     agent: AgentNode,
     tool: ToolNode,
+    condition: ConditionNode,
     output: OutputNode,
   }), []);
 
@@ -787,6 +990,9 @@ export function WorkflowStudioPage() {
             </button>
             <button onClick={() => addNode('tool')} className="btn-ghost p-2 rounded-md hover:bg-purple-50 hover:text-purple-700" aria-label="Add Tool node" title="Add Tool">
               <CpuIcon className="w-4 h-4" />
+            </button>
+            <button onClick={() => addNode('condition')} className="btn-ghost p-2 rounded-md hover:bg-amber-50 hover:text-amber-700" aria-label="Add Condition node" title="Add Condition">
+              <GitBranchIcon className="w-4 h-4" />
             </button>
             <button onClick={() => addNode('output')} className="btn-ghost p-2 rounded-md hover:bg-green-50 hover:text-green-700" aria-label="Add Output node" title="Add Output">
               <DatabaseIcon className="w-4 h-4" />
@@ -839,6 +1045,7 @@ export function WorkflowStudioPage() {
               switch (node.data?.type) {
                 case 'agent': return '#0ea5e9';
                 case 'tool': return '#a855f7';
+                case 'condition': return '#f59e0b';
                 case 'output': return '#22c55e';
                 default: return '#64748b';
               }

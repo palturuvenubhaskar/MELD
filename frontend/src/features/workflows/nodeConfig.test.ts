@@ -41,6 +41,25 @@ describe('validateNodeConfig', () => {
     expect(validateNodeConfig('output', {})).toEqual(['Output template is required']);
     expect(validateNodeConfig('output', { outputTemplate: { answer: '{{agent.output}}' } })).toEqual([]);
   });
+
+  it('requires a condition path and a known operator', () => {
+    expect(validateNodeConfig('condition', {})).toEqual([
+      'Condition path is required',
+      'Condition operator is required',
+    ]);
+    expect(
+      validateNodeConfig('condition', { path: 'previous.output', operator: 'equals' })
+    ).toEqual(['Condition value is required']);
+    expect(
+      validateNodeConfig('condition', { path: 'previous.output', operator: 'exists' })
+    ).toEqual([]);
+    expect(
+      validateNodeConfig('condition', { path: 'previous.output', operator: 'matches', value: 'x' })
+    ).toEqual(['Condition operator is required']);
+    expect(
+      validateNodeConfig('condition', { path: 'input.topic', operator: 'equals', value: 'yes' })
+    ).toEqual([]);
+  });
 });
 
 describe('parseJsonObject', () => {

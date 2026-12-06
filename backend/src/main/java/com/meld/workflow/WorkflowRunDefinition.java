@@ -20,6 +20,6 @@ public record WorkflowRunDefinition(
     public record RunNode(String key, String type, JsonNode config) {
     }
 
-    public record RunEdge(String source, String target) {
+    public record RunEdge(String source, String target, JsonNode condition) {
     }
 }

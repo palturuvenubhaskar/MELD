@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -46,6 +47,8 @@ import java.util.UUID;
 public class ExecutionWorker {
 
     private static final Logger log = LoggerFactory.getLogger(ExecutionWorker.class);
+    private static final Set<String> CONDITION_OPERATORS = Set.of(
+            "equals", "not_equals", "contains", "exists", "is_empty", "gt", "lt");
 
     private final ExecutionRepository executions;
     private final NodeExecutionRepository nodeExecutions;
@@ -172,14 +175,14 @@ public class ExecutionWorker {
 
         WorkflowRunDefinition definition = workflows.loadRunDefinition(data.versionId());
         Map<String, JsonNode> outputs = loadCompletedOutputs(executionId);
-        Map<String, String> next = nextEdges(definition);
+        Map<String, List<WorkflowRunDefinition.RunEdge>> outgoing = outgoingEdges(definition);
         String start = startNode(definition);
 
         String current = start;
         JsonNode previous = null;
         while (current != null && outputs.containsKey(current)) {
             previous = outputs.get(current);
-            current = next.get(current);
+            current = nextNode(definition, outgoing, current, previous);
         }
 
         int executed = 0;
@@ -216,7 +219,7 @@ public class ExecutionWorker {
                 finalizeCancelled(executionId);
                 return;
             }
-            current = next.get(current);
+            current = nextNode(definition, outgoing, current, outcome.output());
         }
 
         finalizeCompleted(executionId, previous == null ? mapper.createObjectNode() : previous);
@@ -232,6 +235,7 @@ public class ExecutionWorker {
                         previous != null ? previous : workflowInput));
                 case "output" -> NodeOutcome.completed(TemplateRenderer.render(
                         node.config().path("outputTemplate"), outputs, workflowInput, previous, mapper));
+                case "condition" -> evaluateCondition(node.config(), nodeInput);
                 default -> NodeOutcome.failed("NODE_TYPE_UNSUPPORTED",
                         "Unsupported node type: " + node.type());
             };
@@ -503,10 +507,157 @@ public class ExecutionWorker {
         return Boolean.TRUE.equals(requested);
     }
 
-    private static Map<String, String> nextEdges(WorkflowRunDefinition definition) {
-        Map<String, String> next = new HashMap<>();
-        definition.edges().forEach(edge -> next.put(edge.source(), edge.target()));
-        return next;
+    /**
+     * Evaluates one declarative comparison. The accepted operators are
+     * validated at version creation; an unknown operator is a node
+     * configuration error, never code execution.
+     */
+    private NodeOutcome evaluateCondition(JsonNode config, JsonNode nodeInput) {
+        String operator = config.path("operator").asText("");
+        if (!CONDITION_OPERATORS.contains(operator)) {
+            return NodeOutcome.failed("NODE_CONFIG_INVALID",
+                    "Unsupported condition operator: " + operator);
+        }
+        JsonNode actual = extractPath(nodeInput, normalizeConditionPath(config.path("path").asText("")));
+        JsonNode expected = config.get("value");
+        boolean result = switch (operator) {
+            case "equals" -> jsonEquals(actual, expected);
+            case "not_equals" -> !jsonEquals(actual, expected);
+            case "contains" -> contains(actual, expected);
+            case "exists" -> actual != null && !actual.isMissingNode() && !actual.isNull();
+            case "is_empty" -> isEmpty(actual);
+            case "gt" -> compare(actual, expected) > 0;
+            case "lt" -> compare(actual, expected) < 0;
+            default -> false;
+        };
+        ObjectNode output = mapper.createObjectNode();
+        output.put("result", result);
+        return NodeOutcome.completed(output);
+    }
+
+    private static String normalizeConditionPath(String path) {
+        String trimmed = path == null ? "" : path.trim();
+        if ("input".equals(trimmed)) {
+            return "workflowInput";
+        }
+        if (trimmed.startsWith("input.")) {
+            return "workflowInput." + trimmed.substring("input.".length());
+        }
+        return trimmed;
+    }
+
+    private static JsonNode extractPath(JsonNode root, String path) {
+        if (root == null || path == null || path.isBlank()) {
+            return null;
+        }
+        JsonNode current = root;
+        for (String part : path.split("\\.")) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            if (current == null || current.isMissingNode()) {
+                return null;
+            }
+            current = current.isArray() && part.matches("\\d+")
+                    ? current.get(Integer.parseInt(part))
+                    : current.get(part);
+        }
+        return current;
+    }
+
+    private static boolean jsonEquals(JsonNode actual, JsonNode expected) {
+        if (actual == null || actual.isMissingNode()) {
+            return expected == null || expected.isNull();
+        }
+        if (expected == null || expected.isNull()) {
+            return actual.isNull();
+        }
+        if (actual.isNumber() && expected.isNumber()) {
+            return Double.compare(actual.asDouble(), expected.asDouble()) == 0;
+        }
+        if (actual.isBoolean() || expected.isBoolean()) {
+            return actual.asBoolean() == expected.asBoolean();
+        }
+        if (actual.isTextual() || expected.isTextual()) {
+            return actual.asText().equals(expected.asText());
+        }
+        return actual.equals(expected);
+    }
+
+    private static boolean contains(JsonNode actual, JsonNode expected) {
+        if (actual == null || expected == null) {
+            return false;
+        }
+        if (actual.isTextual()) {
+            return actual.asText().contains(expected.asText());
+        }
+        if (actual.isArray()) {
+            for (JsonNode item : actual) {
+                if (jsonEquals(item, expected)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return actual.isObject() && expected.isTextual() && actual.has(expected.asText());
+    }
+
+    private static boolean isEmpty(JsonNode value) {
+        if (value == null || value.isMissingNode() || value.isNull()) {
+            return true;
+        }
+        if (value.isTextual()) {
+            return value.asText().isBlank();
+        }
+        return (value.isArray() || value.isObject()) && value.isEmpty();
+    }
+
+    private static int compare(JsonNode actual, JsonNode expected) {
+        if (actual == null || expected == null) {
+            return 0;
+        }
+        if (actual.isNumber() && expected.isNumber()) {
+            return Double.compare(actual.asDouble(), expected.asDouble());
+        }
+        if (actual.isTextual() && expected.isTextual()) {
+            return actual.asText().compareTo(expected.asText());
+        }
+        return 0;
+    }
+
+    private static Map<String, List<WorkflowRunDefinition.RunEdge>> outgoingEdges(
+            WorkflowRunDefinition definition) {
+        Map<String, List<WorkflowRunDefinition.RunEdge>> outgoing = new HashMap<>();
+        definition.edges().forEach(edge ->
+                outgoing.computeIfAbsent(edge.source(), ignored -> new ArrayList<>()).add(edge));
+        return outgoing;
+    }
+
+    /**
+     * Picks the next node on the active path. A completed condition node is
+     * re-evaluated from its saved result during resume, so retries replay the
+     * same branch without re-running the node.
+     */
+    private static String nextNode(WorkflowRunDefinition definition,
+                                   Map<String, List<WorkflowRunDefinition.RunEdge>> outgoing,
+                                   String current, JsonNode output) {
+        List<WorkflowRunDefinition.RunEdge> edges = outgoing.getOrDefault(current, List.of());
+        if (edges.isEmpty()) {
+            return null;
+        }
+        WorkflowRunDefinition.RunNode node = findNode(definition, current);
+        if (node != null && "condition".equals(node.type())) {
+            boolean result = output != null && output.path("result").asBoolean(false);
+            String branch = Boolean.toString(result);
+            for (WorkflowRunDefinition.RunEdge edge : edges) {
+                if (edge.condition() != null
+                        && branch.equalsIgnoreCase(edge.condition().path("branch").asText(""))) {
+                    return edge.target();
+                }
+            }
+            return null;
+        }
+        return edges.getFirst().target();
     }
 
     private static String startNode(WorkflowRunDefinition definition) {
