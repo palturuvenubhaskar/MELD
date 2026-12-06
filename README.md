@@ -14,7 +14,7 @@ The contract lives in `docs/` — start with `docs/PRD.md` and
 
 | Area | State |
 |---|---|
-| Backend | M6 complete: auth, workspaces, providers, agents, immutable workflow versions, durable execution, tool egress |
+| Backend | M6 complete (auth, workspaces, providers, agents, immutable workflow versions, durable execution, tool egress) plus the M8 safe-retry endpoint |
 | Frontend | M7–M8 complete: auth, agents, visual builder, Execution Center (history, detail, logs, cancel, retry) |
 | Next | M9 (condition/approval nodes, retry policies), M10 (scheduling, MCP), M11 (CI, deployment, hardening) |
 

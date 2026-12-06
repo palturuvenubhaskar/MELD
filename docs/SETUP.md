@@ -224,11 +224,13 @@ Record the decision in the docs when made — do not let it live only in a chat.
    `DATABASE.md` §5, including the composite keys.
 4. `frontend/` — Vite + React 19 + TypeScript + Tailwind, then React Flow for
    the canvas.
-5. Engine prototype tests → auth → provider → execution engine (`PLAN.md`).
+5. Auth → provider → durable execution engine (`PLAN.md`). The M1 in-memory
+   prototype has been retired (ROADMAP M1); `com.meld.execution` and
+   `com.meld.tool` are the only execution path.
 
-Milestone 1 in `ROADMAP.md` is the pure-Java engine prototype before Spring
-Boot. Doing the scaffold first is an accepted trade (it gives a runnable test
-harness), but do not let it delay the engine.
+Milestone 1 in `ROADMAP.md` was the pure-Java engine prototype before Spring
+Boot. It has been removed now that the durable engine replaced it; doing the
+scaffold first was an accepted trade that gave a runnable test harness.
 
 ## 5. Traps that bite a fresh session
 
