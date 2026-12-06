@@ -7,12 +7,13 @@
  *   tool(http_get) -> toolType, url
  *   tool(json_transform) -> toolType, mapping (output key -> dot path, e.g. {"summary": "data.summary"})
  *   condition      -> path, operator, optional value
+ *   approval       -> instructions, optional payloadTemplate
  *   output         -> outputTemplate
  *
  * Editor-only values such as the node label must never be sent as config.
  */
 
-export type WorkflowNodeKind = 'agent' | 'tool' | 'condition' | 'output';
+export type WorkflowNodeKind = 'agent' | 'tool' | 'condition' | 'approval' | 'output';
 
 export const CONDITION_OPERATORS = [
   'equals',
@@ -89,6 +90,21 @@ export function validateNodeConfig(kind: WorkflowNodeKind, config: NodeConfig): 
         errors.push('Condition value is required');
       }
       return errors;
+    }
+
+    case 'approval': {
+      if (typeof config.instructions !== 'string' || !config.instructions.trim()) {
+        return ['Approval instructions are required'];
+      }
+      if (config.instructions.length > 2000) {
+        return ['Approval instructions must be at most 2000 characters'];
+      }
+      if (config.payloadTemplate !== undefined
+        && config.payloadTemplate !== null
+        && !isPlainObject(config.payloadTemplate)) {
+        return ['Approval context template must be a JSON object'];
+      }
+      return [];
     }
 
     case 'output':

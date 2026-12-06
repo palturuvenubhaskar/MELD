@@ -37,6 +37,26 @@ describe('validateNodeConfig', () => {
     expect(validateNodeConfig('agent', { agentId: 'a1' })).toEqual([]);
   });
 
+  it('requires approval instructions and an object context template', () => {
+    expect(validateNodeConfig('approval', {})).toEqual(['Approval instructions are required']);
+    expect(validateNodeConfig('approval', { instructions: '   ' })).toEqual([
+      'Approval instructions are required',
+    ]);
+    expect(validateNodeConfig('approval', { instructions: 'Approve the release' })).toEqual([]);
+    expect(
+      validateNodeConfig('approval', {
+        instructions: 'Approve the release',
+        payloadTemplate: { summary: '{{agent.output}}' },
+      })
+    ).toEqual([]);
+    expect(
+      validateNodeConfig('approval', { instructions: 'Approve', payloadTemplate: 'nope' })
+    ).toEqual(['Approval context template must be a JSON object']);
+    expect(
+      validateNodeConfig('approval', { instructions: 'x'.repeat(2001) })
+    ).toEqual(['Approval instructions must be at most 2000 characters']);
+  });
+
   it('requires an output template', () => {
     expect(validateNodeConfig('output', {})).toEqual(['Output template is required']);
     expect(validateNodeConfig('output', { outputTemplate: { answer: '{{agent.output}}' } })).toEqual([]);

@@ -248,6 +248,18 @@ export interface ExecutionResponse {
   completedAt: string | null;
   cancelRequestedAt: string | null;
   nodes: NodeExecutionResponse[];
+  approvals: ApprovalResponse[];
+}
+
+export interface ApprovalResponse {
+  id: string;
+  nodeKey: string;
+  status: string;
+  requestedPayload: Record<string, unknown> | null;
+  decisionPayload: Record<string, unknown> | null;
+  requestedAt: string;
+  decidedAt: string | null;
+  decidedBy: string | null;
 }
 
 export interface ExecutionLogResponse {

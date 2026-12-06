@@ -2,6 +2,9 @@ package com.meld.execution;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.meld.approval.Approval;
+import com.meld.approval.ApprovalDtos;
+import com.meld.approval.ApprovalRepository;
 import com.meld.common.exception.ApiException;
 import com.meld.common.response.PageResponse;
 import com.meld.common.util.JsonCanonicalizer;
@@ -38,6 +41,7 @@ public class ExecutionService {
     private final ExecutionRepository executions;
     private final NodeExecutionRepository nodeExecutions;
     private final ExecutionLogRepository logs;
+    private final ApprovalRepository approvals;
     private final WorkflowService workflows;
     private final WorkflowVersionRepository versions;
     private final WorkspaceAccessService access;
@@ -47,6 +51,7 @@ public class ExecutionService {
     public ExecutionService(ExecutionRepository executions,
                             NodeExecutionRepository nodeExecutions,
                             ExecutionLogRepository logs,
+                            ApprovalRepository approvals,
                             WorkflowService workflows,
                             WorkflowVersionRepository versions,
                             WorkspaceAccessService access,
@@ -55,6 +60,7 @@ public class ExecutionService {
         this.executions = executions;
         this.nodeExecutions = nodeExecutions;
         this.logs = logs;
+        this.approvals = approvals;
         this.workflows = workflows;
         this.versions = versions;
         this.access = access;
@@ -165,6 +171,20 @@ public class ExecutionService {
             execution.setCompletedAt(now);
             writeLog(execution, null, "INFO", "EXECUTION_CANCELLED",
                     "Execution cancelled before a worker claimed it");
+        } else if (ExecutionStatus.WAITING_FOR_APPROVAL.name().equals(execution.getStatus())) {
+            // No worker owns a paused approval, so cancellation is immediate.
+            execution.setStatus(ExecutionStatus.CANCELLED.name());
+            execution.setCompletedAt(now);
+            approvals.cancelPendingForExecution(executionId, now);
+            for (NodeExecution node : nodeExecutions.findByExecutionOrdered(execution)) {
+                if (NodeStatus.WAITING_FOR_APPROVAL.name().equals(node.getStatus())) {
+                    node.setStatus(NodeStatus.CANCELLED.name());
+                    node.setCompletedAt(now);
+                    nodeExecutions.save(node);
+                }
+            }
+            writeLog(execution, null, "INFO", "EXECUTION_CANCELLED",
+                    "Execution cancelled while waiting for approval");
         } else {
             writeLog(execution, null, "INFO", "EXECUTION_CANCEL_REQUESTED",
                     "Cancellation requested; it takes effect at the next node boundary");
@@ -264,6 +284,10 @@ public class ExecutionService {
                         node.getStartedAt(),
                         node.getCompletedAt()))
                 .toList();
+        List<ApprovalDtos.ApprovalResponse> approvalResponses =
+                approvals.findByExecutionOrdered(execution).stream()
+                        .map(this::toApprovalResponse)
+                        .toList();
         return new ExecutionDtos.ExecutionResponse(
                 execution.getId(),
                 execution.getWorkflowId(),
@@ -278,7 +302,20 @@ public class ExecutionService {
                 execution.getStartedAt(),
                 execution.getCompletedAt(),
                 execution.getCancelRequestedAt(),
-                nodes);
+                nodes,
+                approvalResponses);
+    }
+
+    private ApprovalDtos.ApprovalResponse toApprovalResponse(Approval approval) {
+        return new ApprovalDtos.ApprovalResponse(
+                approval.getId(),
+                approval.getNodeKey(),
+                approval.getStatus(),
+                readJson(approval.getRequestedPayload()),
+                readJson(approval.getDecisionPayload()),
+                approval.getRequestedAt(),
+                approval.getDecidedAt(),
+                approval.getDecidedBy() == null ? null : approval.getDecidedBy().getId());
     }
 
     private ExecutionDtos.ExecutionLogResponse toLogResponse(ExecutionLog log) {

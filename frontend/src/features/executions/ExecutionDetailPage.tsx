@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useWorkspace } from '@/features/workspace/WorkspaceContext';
 import { api } from '@/lib/api';
-import { ClockIcon, CheckCircleIcon, AlertCircleIcon, PlayCircleIcon, RefreshIcon, ArrowLeftIcon, ChevronDownIcon, DocumentIcon } from '@/components/icons';
+import { ClockIcon, CheckCircleIcon, AlertCircleIcon, PlayCircleIcon, RefreshIcon, ArrowLeftIcon, ChevronDownIcon, DocumentIcon, XIcon } from '@/components/icons';
 import { LoadingScreen, LoadingInline } from '@/components/LoadingScreen';
 
 interface NodeExecution {
@@ -18,6 +18,17 @@ interface NodeExecution {
   errorMessage: string | null;
   startedAt: string | null;
   completedAt: string | null;
+}
+
+interface Approval {
+  id: string;
+  nodeKey: string;
+  status: string;
+  requestedPayload: Record<string, unknown> | null;
+  decisionPayload: Record<string, unknown> | null;
+  requestedAt: string;
+  decidedAt: string | null;
+  decidedBy: string | null;
 }
 
 interface ExecutionLog {
@@ -45,6 +56,7 @@ interface ExecutionDetail {
   completedAt: string | null;
   cancelRequestedAt: string | null;
   nodes: NodeExecution[];
+  approvals: Approval[];
 }
 
 export function ExecutionDetailPage() {
@@ -61,6 +73,9 @@ export function ExecutionDetailPage() {
   const [logTotalPages, setLogTotalPages] = useState(0);
   const [cancelling, setCancelling] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [decidingApprovalId, setDecidingApprovalId] = useState<string | null>(null);
+  const [approvalComment, setApprovalComment] = useState('');
+  const [approvalError, setApprovalError] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
 
   const loadExecution = useCallback(async () => {
@@ -101,7 +116,7 @@ export function ExecutionDetailPage() {
   // Poll only while the execution can still change, then stop automatically.
   useEffect(() => {
     if (!autoRefresh) return;
-    if (execution?.status !== 'PENDING' && execution?.status !== 'RUNNING') return;
+    if (!['PENDING', 'RUNNING', 'WAITING_FOR_APPROVAL'].includes(execution?.status ?? '')) return;
     const interval = setInterval(() => {
       loadExecution();
       loadLogs();
@@ -147,6 +162,27 @@ export function ExecutionDetailPage() {
     }
   };
 
+  const handleApprovalDecision = async (approvalId: string, decision: 'APPROVE' | 'REJECT') => {
+    if (!currentWorkspace || !executionId) return;
+    if (decision === 'REJECT' && !confirm('Reject this approval? The execution will fail.')) return;
+    setDecidingApprovalId(approvalId);
+    setApprovalError('');
+    try {
+      await api.executions.decideApproval(currentWorkspace.id, executionId, approvalId, {
+        decision,
+        comment: approvalComment.trim() || undefined,
+      });
+      setApprovalComment('');
+      await loadExecution();
+      setAutoRefresh(true);
+      loadLogs();
+    } catch (err) {
+      setApprovalError(err instanceof Error ? err.message : 'Failed to record the decision');
+    } finally {
+      setDecidingApprovalId(null);
+    }
+  };
+
   const formatDate = (dateStr: string | null) => {
     if (!dateStr) return '—';
     return new Date(dateStr).toLocaleString();
@@ -158,6 +194,7 @@ export function ExecutionDetailPage() {
       case 'FAILED': return <AlertCircleIcon className="w-5 h-5 text-red-600" />;
       case 'RUNNING': return <PlayCircleIcon className="w-5 h-5 text-blue-600 animate-pulse" />;
       case 'PENDING': return <ClockIcon className="w-5 h-5 text-yellow-600" />;
+      case 'WAITING_FOR_APPROVAL': return <ClockIcon className="w-5 h-5 text-amber-600 animate-pulse" />;
       case 'CANCELLED': return <ClockIcon className="w-5 h-5 text-gray-500" />;
       default: return <ClockIcon className="w-5 h-5 text-gray-500" />;
     }
@@ -169,7 +206,10 @@ export function ExecutionDetailPage() {
       case 'FAILED': return 'badge-error';
       case 'RUNNING': return 'badge-info animate-pulse';
       case 'PENDING': return 'badge-warning';
+      case 'WAITING_FOR_APPROVAL': return 'badge-warning animate-pulse';
       case 'CANCELLED': return 'badge-gray';
+      case 'APPROVED': return 'badge-success';
+      case 'REJECTED': return 'badge-error';
       default: return 'badge-gray';
     }
   };
@@ -207,7 +247,7 @@ export function ExecutionDetailPage() {
           <button onClick={() => { loadExecution(); loadLogs(); }} disabled={isLoading} className="btn-ghost p-2" aria-label="Refresh">
             {isLoading ? <LoadingInline size="sm" /> : <RefreshIcon className="w-5 h-5" />}
           </button>
-          {['PENDING', 'RUNNING'].includes(execution.status) && (
+          {['PENDING', 'RUNNING', 'WAITING_FOR_APPROVAL'].includes(execution.status) && (
             <button onClick={handleCancel} disabled={cancelling} className="btn-secondary">
               <ClockIcon className="w-4 h-4 mr-2" />
               Cancel
@@ -238,6 +278,79 @@ export function ExecutionDetailPage() {
           before retrying this execution.
         </div>
       )}
+      {approvalError && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700" role="alert">
+          {approvalError}
+        </div>
+      )}
+
+      {execution.approvals.filter((approval) => approval.status === 'PENDING').map((approval) => (
+        <div key={approval.id} className="card p-6 border-l-4 border-amber-400" role="region" aria-label="Pending approval">
+          <div className="flex items-start gap-3">
+            <ClockIcon className="w-5 h-5 text-amber-600 mt-0.5" />
+            <div className="flex-1 space-y-3">
+              <div>
+                <h2 className="text-lg font-semibold text-gray-900">Approval required</h2>
+                <p className="text-sm text-gray-600">
+                  Node <span className="font-mono font-medium">{approval.nodeKey}</span> is waiting for a decision.
+                </p>
+              </div>
+              {(() => {
+                const payload = approval.requestedPayload ?? {};
+                const instructions = typeof payload.instructions === 'string' ? payload.instructions : '';
+                const context = payload.context;
+                return (
+                  <>
+                    {instructions && (
+                      <p className="text-sm text-gray-900 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                        {instructions}
+                      </p>
+                    )}
+                    {context !== undefined && (
+                      <div>
+                        <h3 className="text-sm font-medium text-gray-500 mb-1">Context</h3>
+                        <pre className="bg-gray-50 border border-gray-200 rounded-lg p-3 max-h-48 overflow-auto text-xs font-mono text-gray-900">
+                          {JSON.stringify(context, null, 2)}
+                        </pre>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+              <div>
+                <label htmlFor="approval-comment" className="label">Comment (optional)</label>
+                <textarea
+                  id="approval-comment"
+                  value={approvalComment}
+                  onChange={(e) => setApprovalComment(e.target.value)}
+                  className="input"
+                  rows={2}
+                  maxLength={2000}
+                  placeholder="Why are you approving or rejecting this step?"
+                />
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => handleApprovalDecision(approval.id, 'APPROVE')}
+                  disabled={decidingApprovalId !== null}
+                  className="btn-primary"
+                >
+                  {decidingApprovalId === approval.id ? <LoadingInline size="sm" /> : <CheckCircleIcon className="w-4 h-4 mr-2" />}
+                  Approve
+                </button>
+                <button
+                  onClick={() => handleApprovalDecision(approval.id, 'REJECT')}
+                  disabled={decidingApprovalId !== null}
+                  className="btn-secondary text-red-700 border-red-200 hover:bg-red-50"
+                >
+                  <XIcon className="w-4 h-4 mr-2" />
+                  Reject
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ))}
 
       {/* Status banner */}
       <div className="card p-6">
@@ -333,6 +446,29 @@ export function ExecutionDetailPage() {
                   </pre>
                 </div>
               </div>
+
+              {execution.approvals.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-medium text-gray-500 mb-2">Approvals</h3>
+                  <div className="space-y-2">
+                    {execution.approvals.map((approval) => (
+                      <div key={approval.id} className="border border-gray-200 rounded-lg p-3 text-sm">
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <span className={getStatusBadge(approval.status)}>{approval.status}</span>
+                          <span className="font-mono text-gray-900">{approval.nodeKey}</span>
+                          <span className="text-gray-500">Requested {formatDate(approval.requestedAt)}</span>
+                          {approval.decidedAt && (
+                            <span className="text-gray-500">Decided {formatDate(approval.decidedAt)}</span>
+                          )}
+                        </div>
+                        {approval.decisionPayload && typeof approval.decisionPayload.comment === 'string' && (
+                          <p className="mt-2 text-gray-700">{approval.decisionPayload.comment}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

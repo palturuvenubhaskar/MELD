@@ -50,7 +50,7 @@ import {
 } from '@/components/icons';
 
 // Node types
-type WorkflowNodeType = 'agent' | 'tool' | 'condition' | 'output';
+type WorkflowNodeType = 'agent' | 'tool' | 'condition' | 'approval' | 'output';
 
 interface WorkflowNodeData {
   label: string;
@@ -233,6 +233,47 @@ const ConditionNode = memo(function ConditionNode({ data, isConnectable }: NodeP
 });
 
 // Custom edge with animation and a condition branch label
+const ApprovalNode = memo(function ApprovalNode({ data, isConnectable }: NodeProps<WorkflowNode>) {
+  const errors = data.validationErrors ?? [];
+  const config = data.config as Record<string, unknown>;
+  return (
+    <>
+      <Handle type="target" position={Position.Top} isConnectable={isConnectable} id="input" />
+      <div className={`workflow-node approval-node ${errors.length > 0 ? 'has-errors' : ''}`}>
+        <div className="node-header">
+          <div className="node-icon approval">
+            <CheckCircleIcon className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <div className="node-title-area">
+            <span className="node-type-badge approval">Approval</span>
+            <span className="node-label">{data.label || 'Approval'}</span>
+          </div>
+        </div>
+        <div className="node-config-preview">
+          {Boolean(config.instructions) && (
+            <span className="config-item">
+              <CheckCircleIcon className="w-3 h-3" aria-hidden="true" />
+              {String(config.instructions).slice(0, 48)}
+            </span>
+          )}
+        </div>
+        {errors.length > 0 && (
+          <div className="node-errors" role="alert">
+            {errors.map((err, i) => (
+              <div key={i} className="error-item">
+                <AlertCircleIcon className="w-3 h-3" aria-hidden="true" />
+                <span>{err}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <Handle type="source" position={Position.Bottom} isConnectable={isConnectable} id="output" />
+    </>
+  );
+});
+
+// Custom edge with animation and a condition branch label
 const AnimatedEdge = memo(function AnimatedEdge({ 
   id, 
   sourceX, 
@@ -298,6 +339,7 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
   const [outputText, setOutputText] = useState('');
   const [mappingText, setMappingText] = useState('');
   const [conditionValueText, setConditionValueText] = useState('');
+  const [approvalContextText, setApprovalContextText] = useState('');
 
   useEffect(() => {
     if (!node) return;
@@ -318,6 +360,12 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
           : typeof value === 'string'
             ? value
             : JSON.stringify(value)
+      );
+    }
+    if (node.data.type === 'approval') {
+      const template = node.data.config.payloadTemplate;
+      setApprovalContextText(
+        template && typeof template === 'object' ? JSON.stringify(template, null, 2) : ''
       );
     }
   }, [node]);
@@ -373,6 +421,22 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
       }
     }
 
+    if (node.data.type === 'approval') {
+      nextConfig = {
+        instructions: typeof config.instructions === 'string' ? config.instructions.trim() : '',
+      };
+      if (label) nextConfig.label = label;
+      const rawContext = approvalContextText.trim();
+      if (rawContext) {
+        const parsed = parseJsonObject(rawContext, 'Context template');
+        if (!parsed.ok) {
+          setErrors([parsed.error]);
+          return;
+        }
+        nextConfig.payloadTemplate = parsed.value;
+      }
+    }
+
     const errs = validateNodeConfig(node.data.type, nextConfig);
     if (errs.length > 0) {
       setErrors(errs);
@@ -391,6 +455,7 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
             {node.data.type === 'agent' && <SparklesIcon className="w-5 h-5 text-primary-600" />}
             {node.data.type === 'tool' && <CpuIcon className="w-5 h-5 text-purple-600" />}
             {node.data.type === 'condition' && <GitBranchIcon className="w-5 h-5 text-amber-600" />}
+            {node.data.type === 'approval' && <CheckCircleIcon className="w-5 h-5 text-rose-600" />}
             {node.data.type === 'output' && <DatabaseIcon className="w-5 h-5 text-green-600" />}
             Configure {node.data.label || node.data.type}
           </h2>
@@ -558,6 +623,42 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
               </>
             )}
 
+            {node.data.type === 'approval' && (
+              <>
+                <div>
+                  <label htmlFor="approval-instructions" className="label">
+                    Instructions <span className="text-red-500">*</span>
+                  </label>
+                  <textarea
+                    id="approval-instructions"
+                    value={(config.instructions as string) || ''}
+                    onChange={(e) => setConfig({ ...config, instructions: e.target.value })}
+                    className="input min-h-[80px]"
+                    maxLength={2000}
+                    placeholder="Review the generated summary and approve the release."
+                    required
+                  />
+                  <p className="mt-1 text-xs text-gray-500">
+                    Shown to the approver. The execution pauses here until a workspace member decides.
+                  </p>
+                </div>
+                <div>
+                  <label htmlFor="approval-context" className="label">Context template (optional)</label>
+                  <textarea
+                    id="approval-context"
+                    value={approvalContextText}
+                    onChange={(e) => setApprovalContextText(e.target.value)}
+                    className="input min-h-[100px] font-mono text-sm"
+                    placeholder={'{"summary": "{{agent.output}}", "topic": "{{input.topic}}"}'}
+                    rows={5}
+                  />
+                  <p className="mt-1 text-xs text-gray-500">
+                    JSON rendered from the node input and shown with the approval request.
+                  </p>
+                </div>
+              </>
+            )}
+
             {node.data.type === 'output' && (
               <div>
                 <label htmlFor="output-template" className="label">Output template <span className="text-red-500">*</span></label>
@@ -625,18 +726,21 @@ function injectStudioStyles() {
       .workflow-node.agent-node { border-top: 4px solid #0ea5e9; }
       .workflow-node.tool-node { border-top: 4px solid #a855f7; }
       .workflow-node.condition-node { border-top: 4px solid #f59e0b; }
+      .workflow-node.approval-node { border-top: 4px solid #e11d48; }
       .workflow-node.output-node { border-top: 4px solid #22c55e; }
       .node-header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
       .node-icon { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
       .agent-node .node-icon { background: #eff6ff; color: #0ea5e9; }
       .tool-node .node-icon { background: #f5f3ff; color: #a855f7; }
       .condition-node .node-icon { background: #fffbeb; color: #d97706; }
+      .approval-node .node-icon { background: #fff1f2; color: #e11d48; }
       .output-node .node-icon { background: #f0fdf4; color: #22c55e; }
       .node-title-area { display: flex; flex-direction: column; min-width: 0; }
       .node-type-badge { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; padding: 2px 6px; border-radius: 4px; width: fit-content; }
       .agent-node .node-type-badge { background: #dbeafe; color: #1e40af; }
       .tool-node .node-type-badge { background: #ede9fe; color: #6b21a8; }
       .condition-node .node-type-badge { background: #fef3c7; color: #92400e; }
+      .approval-node .node-type-badge { background: #ffe4e6; color: #9f1239; }
       .output-node .node-type-badge { background: #dcfce7; color: #166534; }
       .edge-branch-label {
         font-size: 11px;
@@ -964,6 +1068,7 @@ export function WorkflowStudioPage() {
     agent: AgentNode,
     tool: ToolNode,
     condition: ConditionNode,
+    approval: ApprovalNode,
     output: OutputNode,
   }), []);
 
@@ -993,6 +1098,9 @@ export function WorkflowStudioPage() {
             </button>
             <button onClick={() => addNode('condition')} className="btn-ghost p-2 rounded-md hover:bg-amber-50 hover:text-amber-700" aria-label="Add Condition node" title="Add Condition">
               <GitBranchIcon className="w-4 h-4" />
+            </button>
+            <button onClick={() => addNode('approval')} className="btn-ghost p-2 rounded-md hover:bg-rose-50 hover:text-rose-700" aria-label="Add Approval node" title="Add Approval">
+              <CheckCircleIcon className="w-4 h-4" />
             </button>
             <button onClick={() => addNode('output')} className="btn-ghost p-2 rounded-md hover:bg-green-50 hover:text-green-700" aria-label="Add Output node" title="Add Output">
               <DatabaseIcon className="w-4 h-4" />
@@ -1046,6 +1154,7 @@ export function WorkflowStudioPage() {
                 case 'agent': return '#0ea5e9';
                 case 'tool': return '#a855f7';
                 case 'condition': return '#f59e0b';
+                case 'approval': return '#e11d48';
                 case 'output': return '#22c55e';
                 default: return '#64748b';
               }

@@ -32,7 +32,7 @@ import java.util.UUID;
 @Service
 public class WorkflowService {
 
-    private static final Set<String> NODE_TYPES = Set.of("agent", "tool", "output", "condition");
+    private static final Set<String> NODE_TYPES = Set.of("agent", "tool", "output", "condition", "approval");
     private static final Set<String> TOOL_TYPES = Set.of("http_get", "json_transform");
     private static final Set<String> CONDITION_OPERATORS = Set.of(
             "equals", "not_equals", "contains", "exists", "is_empty", "gt", "lt");
@@ -253,6 +253,7 @@ public class WorkflowService {
             case "tool" -> toolConfiguration(config);
             case "output" -> outputConfiguration(config);
             case "condition" -> conditionConfiguration(config);
+            case "approval" -> approvalConfiguration(config);
             default -> throw WorkflowGraphValidator.invalid("Unsupported node type: " + type);
         };
     }
@@ -341,6 +342,31 @@ public class WorkflowService {
         node.put("operator", operator);
         if (config.hasNonNull("value")) {
             node.set("value", config.get("value"));
+        }
+        return node;
+    }
+
+    /**
+     * Approval nodes pause the execution until a workspace member decides. The
+     * optional payload template is rendered from the node input when the pause
+     * happens, so the approver sees the exact context that needed a decision.
+     */
+    private JsonNode approvalConfiguration(JsonNode config) {
+        String instructions = config.path("instructions").asText("").trim();
+        if (instructions.isEmpty()) {
+            throw WorkflowGraphValidator.invalid("An approval node requires instructions");
+        }
+        if (instructions.length() > 2000) {
+            throw WorkflowGraphValidator.invalid("Approval instructions must be at most 2000 characters");
+        }
+        ObjectNode node = mapper.createObjectNode();
+        node.put("instructions", instructions);
+        if (config.hasNonNull("payloadTemplate")) {
+            JsonNode template = config.get("payloadTemplate");
+            if (!template.isObject()) {
+                throw WorkflowGraphValidator.invalid("Approval payloadTemplate must be a JSON object");
+            }
+            node.set("payloadTemplate", template.deepCopy());
         }
         return node;
     }

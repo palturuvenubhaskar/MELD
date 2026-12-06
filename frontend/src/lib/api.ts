@@ -367,6 +367,16 @@ export const api = {
           startedAt: string | null;
           completedAt: string | null;
         }[];
+        approvals: {
+          id: string;
+          nodeKey: string;
+          status: string;
+          requestedPayload: Record<string, unknown> | null;
+          decisionPayload: Record<string, unknown> | null;
+          requestedAt: string;
+          decidedAt: string | null;
+          decidedBy: string | null;
+        }[];
       }>(`/workspaces/${workspaceId}/executions/${executionId}`),
     logs: (workspaceId: string, executionId: string, params?: { page?: number; size?: number }) => {
       const search = new URLSearchParams();
@@ -416,7 +426,33 @@ export const api = {
           startedAt: string | null;
           completedAt: string | null;
         }[];
+        approvals: {
+          id: string;
+          nodeKey: string;
+          status: string;
+          requestedPayload: Record<string, unknown> | null;
+          decisionPayload: Record<string, unknown> | null;
+          requestedAt: string;
+          decidedAt: string | null;
+          decidedBy: string | null;
+        }[];
       }>(`/workspaces/${workspaceId}/executions/${executionId}/cancel`, {}),
+    decideApproval: (
+      workspaceId: string,
+      executionId: string,
+      approvalId: string,
+      data: { decision: 'APPROVE' | 'REJECT'; comment?: string }
+    ) =>
+      api.post<{
+        id: string;
+        nodeKey: string;
+        status: string;
+        requestedPayload: Record<string, unknown> | null;
+        decisionPayload: Record<string, unknown> | null;
+        requestedAt: string;
+        decidedAt: string | null;
+        decidedBy: string | null;
+      }>(`/workspaces/${workspaceId}/executions/${executionId}/approvals/${approvalId}/decision`, data),
     retry: (workspaceId: string, executionId: string) =>
       api.post<{
         id: string;
@@ -443,6 +479,16 @@ export const api = {
           errorMessage: string | null;
           startedAt: string | null;
           completedAt: string | null;
+        }[];
+        approvals: {
+          id: string;
+          nodeKey: string;
+          status: string;
+          requestedPayload: Record<string, unknown> | null;
+          decisionPayload: Record<string, unknown> | null;
+          requestedAt: string;
+          decidedAt: string | null;
+          decidedBy: string | null;
         }[];
       }>(`/workspaces/${workspaceId}/executions/${executionId}/retry`, {}),
   },

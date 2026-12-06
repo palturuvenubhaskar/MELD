@@ -1,6 +1,7 @@
 package com.meld.execution;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.meld.approval.ApprovalDtos;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
@@ -48,7 +49,8 @@ public final class ExecutionDtos {
             Instant startedAt,
             Instant completedAt,
             Instant cancelRequestedAt,
-            List<NodeExecutionResponse> nodes
+            List<NodeExecutionResponse> nodes,
+            List<ApprovalDtos.ApprovalResponse> approvals
     ) {}
 
     public record NodeExecutionResponse(

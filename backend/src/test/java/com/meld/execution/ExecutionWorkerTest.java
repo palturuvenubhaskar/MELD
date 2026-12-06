@@ -1,6 +1,8 @@
 package com.meld.execution;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.meld.approval.Approval;
+import com.meld.approval.ApprovalRepository;
 import com.meld.testsupport.ApiTestSupport;
 import com.meld.usage.UsageRecord;
 import com.meld.usage.UsageRecordRepository;
@@ -120,6 +122,7 @@ class ExecutionWorkerTest extends ApiTestSupport {
     @Autowired private NodeExecutionRepository nodeExecutions;
     @Autowired private ExecutionLogRepository executionLogs;
     @Autowired private UsageRecordRepository usageRecords;
+    @Autowired private ApprovalRepository approvals;
 
     @Test
     void runsSequentialNodesAndRecordsUsage() throws Exception {
@@ -419,6 +422,157 @@ class ExecutionWorkerTest extends ApiTestSupport {
                 .containsExactly(1, 2);
         // The completed agent node was not replayed: the provider saw one call.
         assertThat(REQUESTS.get()).isEqualTo(1);
+    }
+
+    @Test
+    void approvalPausesAndAnAuthorizedDecisionResumesTheExecution() throws Exception {
+        drainQueue();
+
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("worker-approval"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Worker Approval"));
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Approval Agent", credentialId);
+
+        UUID workflowId = publish(owner, csrf, workspaceId, """
+                [
+                  {"key":"agent","type":"agent","config":{"agentId":"%s","inputTemplate":"{{input.topic}}"}},
+                  {"key":"gate","type":"approval",
+                   "config":{"instructions":"Approve the release",
+                             "payloadTemplate":{"summary":"{{agent.output}}"}}},
+                  {"key":"out","type":"output","config":{"outputTemplate":{"answer":"{{agent.output}}"}}}
+                ]
+                """.formatted(agentId), """
+                [{"source":"agent","target":"gate"},{"source":"gate","target":"out"}]
+                """);
+
+        UUID executionId = start(owner, csrf, workspaceId, workflowId, "{\"input\":{\"topic\":\"release\"}}");
+        drainQueue();
+
+        Execution paused = reload(executionId);
+        assertThat(paused.getStatus()).isEqualTo(ExecutionStatus.WAITING_FOR_APPROVAL.name());
+        assertThat(paused.getLeaseOwner()).isNull();
+        assertThat(nodeExecutions.findByExecutionOrdered(paused))
+                .filteredOn(node -> node.getNodeKey().equals("gate"))
+                .singleElement()
+                .satisfies(node -> assertThat(node.getStatus())
+                        .isEqualTo(NodeStatus.WAITING_FOR_APPROVAL.name()));
+
+        JsonNode detail = contentAsTree(getJson(owner,
+                "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId, 200));
+        assertThat(detail.get("approvals")).hasSize(1);
+        UUID approvalId = UUID.fromString(detail.get("approvals").get(0).get("id").asText());
+        assertThat(detail.get("approvals").get(0).get("requestedPayload").get("instructions").asText())
+                .isEqualTo("Approve the release");
+        assertThat(detail.get("approvals").get(0).get("requestedPayload")
+                .get("context").get("summary").asText()).isEqualTo("stub answer");
+
+        MockHttpSession outsider = signIn(uniqueEmail("worker-approval-outsider"), csrf);
+        createWorkspace(outsider, csrf, uniqueName("Approval Outsider"));
+        String decisionUrl = "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId
+                + "/approvals/" + approvalId + "/decision";
+        postJson(outsider, csrf, decisionUrl, "{\"decision\":\"APPROVE\"}", 404);
+
+        postJson(owner, csrf, decisionUrl, "{\"decision\":\"APPROVE\",\"comment\":\"ship it\"}", 200);
+        drainQueue();
+
+        Execution completed = reload(executionId);
+        assertThat(completed.getStatus()).isEqualTo(ExecutionStatus.COMPLETED.name());
+        assertThat(objectMapper.readTree(completed.getOutput()).get("answer").asText())
+                .isEqualTo("stub answer");
+        NodeExecution gate = nodeExecutions.findByExecutionOrdered(completed).stream()
+                .filter(node -> node.getNodeKey().equals("gate"))
+                .findFirst().orElseThrow();
+        assertThat(gate.getStatus()).isEqualTo(NodeStatus.COMPLETED.name());
+        assertThat(objectMapper.readTree(gate.getOutput()).get("decision").asText())
+                .isEqualTo("APPROVED");
+
+        Approval approval = approvals.findById(approvalId).orElseThrow();
+        assertThat(approval.getStatus()).isEqualTo("APPROVED");
+        assertThat(approval.getDecidedBy()).isNotNull();
+        assertThat(approval.getDecidedAt()).isNotNull();
+    }
+
+    @Test
+    void rejectingAnApprovalFailsTheExecutionWithoutReplay() throws Exception {
+        drainQueue();
+
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("worker-reject"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Worker Reject"));
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Reject Agent", credentialId);
+
+        UUID workflowId = publish(owner, csrf, workspaceId, """
+                [
+                  {"key":"agent","type":"agent","config":{"agentId":"%s","inputTemplate":"{{input.topic}}"}},
+                  {"key":"gate","type":"approval","config":{"instructions":"Approve the release"}},
+                  {"key":"out","type":"output","config":{"outputTemplate":{"answer":"{{agent.output}}"}}}
+                ]
+                """.formatted(agentId), """
+                [{"source":"agent","target":"gate"},{"source":"gate","target":"out"}]
+                """);
+
+        UUID executionId = start(owner, csrf, workspaceId, workflowId, "{\"input\":{\"topic\":\"reject\"}}");
+        drainQueue();
+
+        Execution paused = reload(executionId);
+        UUID approvalId = approvals.findByExecutionOrdered(paused).getFirst().getId();
+        postJson(owner, csrf, "/api/v1/workspaces/" + workspaceId + "/executions/" + executionId
+                + "/approvals/" + approvalId + "/decision", "{\"decision\":\"REJECT\"}", 200);
+
+        Execution rejected = reload(executionId);
+        assertThat(rejected.getStatus()).isEqualTo(ExecutionStatus.FAILED.name());
+        assertThat(rejected.getErrorCode()).isEqualTo("EXECUTION_REJECTED");
+        assertThat(nodeExecutions.findByExecutionOrdered(rejected))
+                .filteredOn(node -> node.getNodeKey().equals("gate"))
+                .singleElement()
+                .satisfies(node -> {
+                    assertThat(node.getStatus()).isEqualTo(NodeStatus.FAILED.name());
+                    assertThat(node.getErrorCode()).isEqualTo("EXECUTION_REJECTED");
+                });
+        assertThat(approvals.findById(approvalId).orElseThrow().getStatus()).isEqualTo("REJECTED");
+
+        int nodesBefore = nodeExecutions.findByExecutionOrdered(rejected).size();
+        drainQueue();
+        assertThat(nodeExecutions.findByExecutionOrdered(reload(executionId))).hasSize(nodesBefore);
+    }
+
+    @Test
+    void cancellationWhileWaitingForApprovalIsImmediate() throws Exception {
+        drainQueue();
+
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("worker-approval-cancel"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Worker Approval Cancel"));
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Cancel Approval Agent", credentialId);
+
+        UUID workflowId = publish(owner, csrf, workspaceId, """
+                [
+                  {"key":"agent","type":"agent","config":{"agentId":"%s"}},
+                  {"key":"gate","type":"approval","config":{"instructions":"Approve the release"}},
+                  {"key":"out","type":"output","config":{"outputTemplate":{"answer":"{{agent.output}}"}}}
+                ]
+                """.formatted(agentId), """
+                [{"source":"agent","target":"gate"},{"source":"gate","target":"out"}]
+                """);
+
+        UUID executionId = start(owner, csrf, workspaceId, workflowId, "{\"input\":{}}");
+        drainQueue();
+        Execution paused = reload(executionId);
+        UUID approvalId = approvals.findByExecutionOrdered(paused).getFirst().getId();
+
+        postJson(owner, csrf, "/api/v1/workspaces/" + workspaceId + "/executions/"
+                + executionId + "/cancel", "{}", 200);
+
+        Execution cancelled = reload(executionId);
+        assertThat(cancelled.getStatus()).isEqualTo(ExecutionStatus.CANCELLED.name());
+        assertThat(approvals.findById(approvalId).orElseThrow().getStatus()).isEqualTo("CANCELLED");
+        assertThat(nodeExecutions.findByExecutionOrdered(cancelled))
+                .filteredOn(node -> node.getNodeKey().equals("gate"))
+                .singleElement()
+                .satisfies(node -> assertThat(node.getStatus()).isEqualTo(NodeStatus.CANCELLED.name()));
     }
 
     @Test

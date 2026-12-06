@@ -236,6 +236,14 @@ logging of pre-workspace auth events.
   `value`) and follow the outgoing edge labelled with the matching
   `condition.branch`. The version graph is still a DAG with one active path:
   unselected branches are never executed. Contract in `ARCHITECTURE.md` §8.
+- `approval` nodes pause the execution in `WAITING_FOR_APPROVAL` and release
+  the worker lease. Any workspace member decides through
+  `POST /workspaces/{workspaceId}/executions/{executionId}/approvals/{approvalId}/decision`;
+  approval resumes the run from the next node, rejection fails it with
+  `EXECUTION_REJECTED`. Cancelling a paused run is immediate. Contract in
+  `ARCHITECTURE.md` §7 and `DATABASE.md` §5.
+- Configurable retry policies and backoff are still outstanding; the M8 retry
+  path remains manual.
 
 ### Milestone 10 — Post-MVP integrations and scheduling
 

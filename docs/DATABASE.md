@@ -363,6 +363,12 @@ CREATE TABLE approvals (
     decided_by UUID REFERENCES users(id)
 );
 
+CREATE INDEX idx_approvals_execution_status
+    ON approvals(execution_id, status);
+CREATE INDEX idx_approvals_pending
+    ON approvals(status, requested_at)
+    WHERE status = 'PENDING';
+
 CREATE TABLE usage_records (
     id UUID PRIMARY KEY,
     workspace_id UUID NOT NULL REFERENCES workspaces(id),
@@ -378,6 +384,13 @@ CREATE TABLE usage_records (
         REFERENCES executions(workspace_id, id)
 );
 ```
+
+`approvals.status` moves `PENDING -> APPROVED | REJECTED | CANCELLED`. A
+decision locks the row for update, so concurrent decisions serialize and the
+loser sees `409`. An approved execution returns to `PENDING` and the worker
+skips the completed approval node; a rejected execution becomes `FAILED` with
+`EXECUTION_REJECTED`. Cancelling a paused execution marks the pending approval
+and the waiting node `CANCELLED`.
 
 ### audit_logs
 
@@ -418,6 +431,8 @@ Start with:
 - Index execution history by workspace and creation time.
 - Index logs by execution and creation time.
 - Index pending approvals by status and requested time.
+- Index approvals by `(execution_id, status)` for the execution detail and
+  decision paths, plus the partial pending index (V11).
 
 Add indexes only when supported by query patterns and query plans.
 

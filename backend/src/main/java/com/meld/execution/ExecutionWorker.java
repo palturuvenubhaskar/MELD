@@ -3,6 +3,8 @@ package com.meld.execution;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.meld.approval.Approval;
+import com.meld.approval.ApprovalRepository;
 import com.meld.common.exception.ApiException;
 import com.meld.provider.DecryptedCredential;
 import com.meld.provider.ProviderCredentialService;
@@ -54,6 +56,7 @@ public class ExecutionWorker {
     private final NodeExecutionRepository nodeExecutions;
     private final ExecutionLogRepository executionLogs;
     private final UsageRecordRepository usageRecords;
+    private final ApprovalRepository approvals;
     private final WorkspaceRepository workspaces;
     private final WorkflowService workflows;
     private final ProviderCredentialService credentials;
@@ -68,6 +71,7 @@ public class ExecutionWorker {
                            NodeExecutionRepository nodeExecutions,
                            ExecutionLogRepository executionLogs,
                            UsageRecordRepository usageRecords,
+                           ApprovalRepository approvals,
                            WorkspaceRepository workspaces,
                            WorkflowService workflows,
                            ProviderCredentialService credentials,
@@ -80,6 +84,7 @@ public class ExecutionWorker {
         this.nodeExecutions = nodeExecutions;
         this.executionLogs = executionLogs;
         this.usageRecords = usageRecords;
+        this.approvals = approvals;
         this.workspaces = workspaces;
         this.workflows = workflows;
         this.credentials = credentials;
@@ -205,6 +210,13 @@ public class ExecutionWorker {
 
             JsonNode nodeInput = buildNodeInput(data.input(), outputs, previous);
             UUID nodeExecutionId = startNode(executionId, current, nodeInput);
+
+            if ("approval".equals(node.type())) {
+                pauseForApproval(executionId, current, nodeExecutionId,
+                        buildApprovalPayload(node.config(), data.input(), previous, outputs));
+                return;
+            }
+
             NodeOutcome outcome = executeNode(data.workspaceId(), node, nodeInput, data.input(), previous, outputs);
             persistNodeResult(executionId, data.workspaceId(), nodeExecutionId, current, outcome);
 
@@ -309,6 +321,65 @@ public class ExecutionWorker {
         return new NodeOutcome(NodeStatus.COMPLETED, output, null, null,
                 credential.kind().name(), response.model(),
                 response.inputTokens(), response.outputTokens(), response.latencyMs());
+    }
+
+    private JsonNode buildApprovalPayload(JsonNode config, JsonNode workflowInput,
+                                          JsonNode previous, Map<String, JsonNode> outputs) {
+        ObjectNode payload = mapper.createObjectNode();
+        payload.put("instructions", config.path("instructions").asText(""));
+        if (config.hasNonNull("payloadTemplate")) {
+            payload.set("context", TemplateRenderer.render(config.get("payloadTemplate"),
+                    outputs, workflowInput, previous, mapper));
+        } else if (previous != null) {
+            payload.set("context", previous);
+        } else {
+            payload.set("context", workflowInput == null ? mapper.createObjectNode() : workflowInput);
+        }
+        return payload;
+    }
+
+    /**
+     * Parks the execution at an approval node. The lease is released because no
+     * worker owns the execution while a human decides; an approval decision
+     * moves the execution back to PENDING for the queue.
+     */
+    private void pauseForApproval(UUID executionId, String nodeKey, UUID nodeExecutionId,
+                                  JsonNode requestedPayload) {
+        tx.executeWithoutResult(status -> {
+            Instant now = Instant.now();
+            Execution execution = executions.findById(executionId).orElseThrow();
+            NodeExecution node = nodeExecutions.findById(nodeExecutionId).orElseThrow();
+
+            if (execution.getCancelRequestedAt() != null) {
+                node.setStatus(NodeStatus.CANCELLED.name());
+                node.setCompletedAt(now);
+                nodeExecutions.saveAndFlush(node);
+                execution.setStatus(ExecutionStatus.CANCELLED.name());
+                execution.setCompletedAt(now);
+                execution.setLeaseOwner(null);
+                execution.setLeaseExpiresAt(null);
+                execution.setHeartbeatAt(null);
+                executions.saveAndFlush(execution);
+                writeLog(execution, nodeExecutionId, "WARN", "EXECUTION_CANCELLED",
+                        "Cancellation took effect before the approval request was created");
+                return;
+            }
+
+            node.setStatus(NodeStatus.WAITING_FOR_APPROVAL.name());
+            nodeExecutions.saveAndFlush(node);
+
+            Approval approval = new Approval(UUID.randomUUID(), execution, nodeKey);
+            approval.setRequestedPayload(json(requestedPayload));
+            approvals.saveAndFlush(approval);
+
+            execution.setStatus(ExecutionStatus.WAITING_FOR_APPROVAL.name());
+            execution.setLeaseOwner(null);
+            execution.setLeaseExpiresAt(null);
+            execution.setHeartbeatAt(null);
+            executions.saveAndFlush(execution);
+            writeLog(execution, nodeExecutionId, "INFO", "APPROVAL_REQUESTED",
+                    "Node '" + nodeKey + "' is waiting for a human decision");
+        });
     }
 
     private JsonNode buildNodeInput(JsonNode workflowInput, Map<String, JsonNode> outputs, JsonNode previous) {

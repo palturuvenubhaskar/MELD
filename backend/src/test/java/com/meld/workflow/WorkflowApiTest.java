@@ -313,6 +313,47 @@ class WorkflowApiTest extends ApiTestSupport {
     }
 
     @Test
+    void approvalNodeRequiresInstructionsAndSnapshotsThem() throws Exception {
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn("wf-approval@example.test", csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, "Workflow Approval");
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Approval Agent", credentialId);
+        UUID workflowId = createWorkflow(owner, csrf, workspaceId, "Approval flow");
+
+        String missing = """
+                {"nodes":[
+                   {"key":"agent","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"gate","type":"approval","config":{}},
+                   {"key":"out","type":"output","config":{"outputTemplate":{"x":"{{agent.output}}"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"gate"},{"source":"gate","target":"out"}]}
+                """.formatted(agentId);
+        JsonNode error = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), missing, 400));
+        assertThat(error.get("code").asText()).isEqualTo("WORKFLOW_INVALID");
+        assertThat(error.get("message").asText()).contains("instructions");
+
+        String valid = """
+                {"publish":true,
+                 "nodes":[
+                   {"key":"agent","type":"agent","config":{"agentId":"%s"}},
+                   {"key":"gate","type":"approval",
+                    "config":{"instructions":"Approve the release",
+                              "payloadTemplate":{"summary":"{{agent.output}}"}}},
+                   {"key":"out","type":"output","config":{"outputTemplate":{"x":"{{agent.output}}"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"gate"},{"source":"gate","target":"out"}]}
+                """.formatted(agentId);
+        JsonNode version = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), valid, 201));
+        assertThat(nodeConfig(version, "gate").get("instructions").asText())
+                .isEqualTo("Approve the release");
+        assertThat(nodeConfig(version, "gate").get("payloadTemplate").get("summary").asText())
+                .isEqualTo("{{agent.output}}");
+    }
+
+    @Test
     void rejectsUnsupportedNodeTypeAndBadToolDestination() throws Exception {
         Cookie csrf = csrfCookie();
         MockHttpSession owner = signIn("wf-node-type@example.test", csrf);

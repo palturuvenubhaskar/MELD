@@ -182,7 +182,7 @@ Use versioned REST endpoints under `/api/v1`.
 | Execution details | `GET /workspaces/{workspaceId}/executions/{executionId}` |
 | Logs | `GET /workspaces/{workspaceId}/executions/{executionId}/logs` |
 | Cancellation | `POST /workspaces/{workspaceId}/executions/{executionId}/cancel` |
-| Approval | `POST /approvals/{approvalId}/decision` |
+| Approval | `GET /workspaces/{workspaceId}/executions/{executionId}/approvals`, `POST /workspaces/{workspaceId}/executions/{executionId}/approvals/{approvalId}/decision` |
 
 Use DTOs at the API boundary. Do not expose JPA entities directly.
 
@@ -225,7 +225,7 @@ Use DTOs at the API boundary. Do not expose JPA entities directly.
 - A workflow is metadata only. All definition state lives in an immutable
   version: `POST /workspaces/{workspaceId}/workflows/{workflowId}/versions`
   creates the next version together with its nodes and edges in one request.
-- Node types are `agent`, `tool`, `condition` and `output`. The engine still
+- Node types are `agent`, `tool`, `condition`, `approval` and `output`. The engine still
   runs one active path at a time: every node has at most one outgoing edge,
   except a `condition` node, which has at most one `true` and one `false` edge
   (`condition.branch`). A version needs unique node keys, exactly one start
@@ -261,8 +261,9 @@ Use DTOs at the API boundary. Do not expose JPA entities directly.
   `GET /workspaces/{workspaceId}/executions` (paged), `.../executions/{executionId}`
   (status, input/output, per-node state) and `.../executions/{executionId}/logs`.
   A cross-workspace execution is `404`.
-- The UI polls the detail endpoint every 2 s while the status is `PENDING` or
-  `RUNNING`, then stops. No SSE or WebSocket is required for the MVP.
+- The UI polls the detail endpoint every 2 s while the status is `PENDING`,
+  `RUNNING` or `WAITING_FOR_APPROVAL`, then stops. No SSE or WebSocket is
+  required for the MVP.
 - `POST /workspaces/{workspaceId}/executions/{executionId}/retry` re-queues a
   `FAILED` execution: status returns to `PENDING`, prior error/completion fields
   and any stale `cancelRequestedAt` are cleared, and the worker resumes from the
@@ -277,6 +278,29 @@ Use DTOs at the API boundary. Do not expose JPA entities directly.
   (`json_transform`, `http_get`). Write-capable tools will add a stable
   invocation key and an explicit retry policy before retry is enabled for them
   (M9/P1).
+
+### Human approval nodes (M9)
+
+- An `approval` node pauses the execution: the node and execution become
+  `WAITING_FOR_APPROVAL`, the worker's lease is released (no worker owns a
+  paused execution), and an `approvals` row is written with the rendered request
+  payload `{instructions, context}`.
+- `GET /workspaces/{workspaceId}/executions/{executionId}/approvals` lists the
+  requests for an execution; a cross-workspace execution is `404`. The detail
+  response also embeds the same list.
+- `POST .../executions/{executionId}/approvals/{approvalId}/decision` with
+  `{"decision": "APPROVE" | "REJECT", "comment"?: string}` is decided by any
+  authorized workspace member. The row is locked for the decision, so two
+  simultaneous requests cannot both win; a second decision returns `409`
+  `APPROVAL_ALREADY_DECIDED`.
+- `APPROVE` marks the node `COMPLETED` with `{decision: "APPROVED", comment?}`,
+  returns the execution to `PENDING`, and the worker resumes after the approval
+  node without replaying completed nodes. `REJECT` fails the node and the
+  execution with `EXECUTION_REJECTED`; the rejection is never retried
+  automatically.
+- Cancellation while `WAITING_FOR_APPROVAL` is immediate: the execution, the
+  pending approval and the waiting node become `CANCELLED` because no worker
+  side effect is in flight.
 
 ## 8. Workflow execution design
 
@@ -295,6 +319,9 @@ Node configuration keys (M6):
   or `input.topic`), `operator` (`equals`, `not_equals`, `contains`, `exists`,
   `is_empty`, `gt`, `lt`) and `value` (a JSON scalar, omitted for `exists`).
   The comparison is declarative; no expression language or code execution.
+- `approval`: `instructions` (required, at most 2000 characters) and an
+  optional `payloadTemplate` object rendered from the node input. The rendered
+  payload is shown to the approver.
 - `output`: `outputTemplate`.
 
 Condition evaluation records `{"result": true|false}` as the node output and
@@ -309,7 +336,7 @@ Execution flow (M6 implementation):
 5. Each node reads a rendered input (`workflowInput`, `previous`, and named node outputs) and writes an `input JSONB`, `output JSONB`, status and timestamps to its own `node_executions` row.
 6. Agent nodes call the provider through the snapshot; tool nodes run the read-only tool runtime; output nodes render a JSON template.
 7. Every node start, completion and failure is appended to `execution_logs`. Provider usage is written to `usage_records`.
-8. The execution is marked `COMPLETED`, `FAILED` or `CANCELLED`, and the lease is released.
+8. The execution is marked `COMPLETED`, `FAILED` or `CANCELLED`, and the lease is released. An `approval` node instead parks the execution in `WAITING_FOR_APPROVAL` with its lease released until a workspace member decides.
 
 Each execution refers to an immutable workflow version. Published versions are append-only; edits create a new version. The version includes snapshots of non-secret agent settings, so editing a reusable agent does not silently change an existing version. Credentials remain references to workspace-owned secrets and may be rotated independently. Tool output and model output are data, never instructions.
 
