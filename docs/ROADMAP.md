@@ -41,6 +41,14 @@ The 8–12 week outline below is an estimate for a focused solo or small-team bu
 - A sample workflow runs from start to finish without Spring Boot or a database.
 - Node results and errors are represented consistently.
 
+**Implementation notes**
+
+- The in-memory prototype was retired at M8 once the durable engine
+  (`ExecutionWorker` + `ToolRuntime` + `TemplateRenderer`) replaced it. The
+  `com.meld.engine` package and its mock Agent/Tool/Output nodes were deleted;
+  `ExecutionStatus` and `NodeStatus` moved to `com.meld.execution`. Later
+  milestones extend the durable engine, never the prototype.
+
 ### Milestone 2 — Spring Boot API foundation
 
 **Deliverables**

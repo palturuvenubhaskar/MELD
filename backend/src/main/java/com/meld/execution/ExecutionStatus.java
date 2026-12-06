@@ -1,4 +1,4 @@
-package com.meld.engine.domain;
+package com.meld.execution;
 
 /**
  * Execution lifecycle states per PRD.md §9 and ARCHITECTURE.md §8.

@@ -1,4 +1,4 @@
-package com.meld.engine.domain;
+package com.meld.execution;
 
 /**
  * Per-node execution states per PRD.md §9, ARCHITECTURE.md §8, DATABASE.md §5.
