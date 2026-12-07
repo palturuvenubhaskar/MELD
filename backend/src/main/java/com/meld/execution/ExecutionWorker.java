@@ -52,6 +52,15 @@ public class ExecutionWorker {
     private static final Set<String> CONDITION_OPERATORS = Set.of(
             "equals", "not_equals", "contains", "exists", "is_empty", "gt", "lt");
 
+    /**
+     * Only transient failures with a safe replay are retried automatically.
+     * Configuration errors, egress blocks and unknown external outcomes are
+     * permanent or unsafe and fall through to a failed execution.
+     */
+    private static final Set<String> RETRYABLE_ERRORS = Set.of(
+            "PROVIDER_TIMEOUT", "PROVIDER_RATE_LIMITED", "PROVIDER_UNAVAILABLE",
+            "TOOL_TIMEOUT", "TOOL_CONNECTION_FAILED");
+
     private final ExecutionRepository executions;
     private final NodeExecutionRepository nodeExecutions;
     private final ExecutionLogRepository executionLogs;
@@ -164,6 +173,7 @@ public class ExecutionWorker {
         execution.setLeaseOwner(workerId);
         execution.setLeaseExpiresAt(now.plus(properties.getLeaseDuration()));
         execution.setHeartbeatAt(now);
+        execution.setNextAttemptAt(null);
         if (execution.getStartedAt() == null) {
             execution.setStartedAt(now);
         }
@@ -221,6 +231,9 @@ public class ExecutionWorker {
             persistNodeResult(executionId, data.workspaceId(), nodeExecutionId, current, outcome);
 
             if (outcome.status() != NodeStatus.COMPLETED) {
+                if (scheduleAutomaticRetry(executionId, current, nodeExecutionId, node, outcome)) {
+                    return;
+                }
                 finalizeFailed(executionId, outcome.errorCode(), outcome.errorMessage());
                 return;
             }
@@ -376,6 +389,7 @@ public class ExecutionWorker {
             execution.setLeaseOwner(null);
             execution.setLeaseExpiresAt(null);
             execution.setHeartbeatAt(null);
+            execution.setNextAttemptAt(null);
             executions.saveAndFlush(execution);
             writeLog(execution, nodeExecutionId, "INFO", "APPROVAL_REQUESTED",
                     "Node '" + nodeKey + "' is waiting for a human decision");
@@ -450,6 +464,78 @@ public class ExecutionWorker {
         });
     }
 
+    /**
+     * Re-queues a node failure after a backoff when the node has a retry
+     * policy, attempts remain, and the error is transient. Returns true when
+     * the execution was rescheduled or cancelled, so the caller stops.
+     *
+     * <p>The failed attempt stays in the history. On the next claim the worker
+     * skips completed nodes and starts attempt {@code n + 1} for this node.
+     */
+    private boolean scheduleAutomaticRetry(UUID executionId, String nodeKey, UUID nodeExecutionId,
+                                           WorkflowRunDefinition.RunNode node, NodeOutcome outcome) {
+        JsonNode retry = node.config().get("retry");
+        if (retry == null || !retry.isObject()) {
+            return false;
+        }
+        String errorCode = outcome.errorCode();
+        if (errorCode == null || !RETRYABLE_ERRORS.contains(errorCode)) {
+            return false;
+        }
+        int maxAttempts = retry.path("maxAttempts").asInt(1);
+        if (maxAttempts <= 1) {
+            return false;
+        }
+
+        Boolean scheduled = tx.execute(status -> {
+            Execution execution = executions.findById(executionId).orElseThrow();
+            if (!ExecutionStatus.RUNNING.name().equals(execution.getStatus())) {
+                return false;
+            }
+            int attemptsUsed = nodeExecutions.findByExecutionAndNodeKey(execution, nodeKey).size();
+            if (attemptsUsed >= maxAttempts) {
+                return false;
+            }
+
+            Instant now = Instant.now();
+            if (execution.getCancelRequestedAt() != null) {
+                finish(execution, ExecutionStatus.CANCELLED, null, null, null, now,
+                        "EXECUTION_CANCELLED", "Cancellation took effect before the retry was scheduled");
+                return true;
+            }
+
+            long delaySeconds = retryDelaySeconds(retry, attemptsUsed);
+            execution.setStatus(ExecutionStatus.PENDING.name());
+            execution.setNextAttemptAt(now.plusSeconds(delaySeconds));
+            execution.setOutput(null);
+            execution.setErrorCode(null);
+            execution.setErrorMessage(null);
+            execution.setCompletedAt(null);
+            execution.setLeaseOwner(null);
+            execution.setLeaseExpiresAt(null);
+            execution.setHeartbeatAt(null);
+            executions.saveAndFlush(execution);
+            writeLog(execution, nodeExecutionId, "WARN", "NODE_RETRY_SCHEDULED",
+                    "Node '" + nodeKey + "' failed with " + errorCode
+                            + "; retry " + (attemptsUsed + 1) + " of " + maxAttempts
+                            + " scheduled in " + delaySeconds + "s");
+            return true;
+        });
+        return Boolean.TRUE.equals(scheduled);
+    }
+
+    /** Exponential backoff: initial * multiplier^(attempts-1), capped. */
+    static long retryDelaySeconds(JsonNode retry, int attemptsUsed) {
+        long initial = Math.max(0, retry.path("initialDelaySeconds").asLong(1));
+        double multiplier = retry.path("backoffMultiplier").asDouble(2.0);
+        long maxDelay = Math.max(0, retry.path("maxDelaySeconds").asLong(60));
+        double delay = initial * Math.pow(multiplier, Math.max(0, attemptsUsed - 1));
+        if (delay < 0 || Double.isNaN(delay) || Double.isInfinite(delay)) {
+            return maxDelay;
+        }
+        return Math.min(maxDelay, (long) Math.ceil(delay));
+    }
+
     private void finalizeCompleted(UUID executionId, JsonNode output) {
         tx.executeWithoutResult(status -> {
             Execution execution = executions.findById(executionId).orElseThrow();
@@ -505,6 +591,7 @@ public class ExecutionWorker {
         execution.setLeaseOwner(null);
         execution.setLeaseExpiresAt(null);
         execution.setHeartbeatAt(null);
+        execution.setNextAttemptAt(null);
         executions.saveAndFlush(execution);
         writeLog(execution, null, status == ExecutionStatus.COMPLETED ? "INFO" : "WARN", event, message);
     }

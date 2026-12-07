@@ -55,6 +55,7 @@ interface ExecutionDetail {
   startedAt: string | null;
   completedAt: string | null;
   cancelRequestedAt: string | null;
+  nextAttemptAt: string | null;
   nodes: NodeExecution[];
   approvals: Approval[];
 }
@@ -386,6 +387,12 @@ export function ExecutionDetailPage() {
               <div className="flex items-center gap-1">
                 <CheckCircleIcon className="w-4 h-4" />
                 <span>Completed: {formatDate(execution.completedAt)}</span>
+              </div>
+            )}
+            {execution.status === 'PENDING' && execution.nextAttemptAt && (
+              <div className="flex items-center gap-1 text-amber-700">
+                <RefreshIcon className="w-4 h-4" />
+                <span>Retry scheduled: {formatDate(execution.nextAttemptAt)}</span>
               </div>
             )}
           </div>

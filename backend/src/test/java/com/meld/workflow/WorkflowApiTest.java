@@ -354,6 +354,70 @@ class WorkflowApiTest extends ApiTestSupport {
     }
 
     @Test
+    void retryPolicyIsValidatedAndSnapshotted() throws Exception {
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn("wf-retry@example.test", csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, "Workflow Retry");
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Retry Agent", credentialId);
+        UUID workflowId = createWorkflow(owner, csrf, workspaceId, "Retry flow");
+
+        String tooMany = """
+                {"nodes":[
+                   {"key":"agent","type":"agent",
+                    "config":{"agentId":"%s","retry":{"maxAttempts":11}}},
+                   {"key":"out","type":"output","config":{"outputTemplate":{"x":"{{agent.output}}"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"out"}]}
+                """.formatted(agentId);
+        JsonNode error = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), tooMany, 400));
+        assertThat(error.get("code").asText()).isEqualTo("WORKFLOW_INVALID");
+        assertThat(error.get("message").asText()).contains("maxAttempts");
+
+        String negativeDelay = """
+                {"nodes":[
+                   {"key":"agent","type":"agent",
+                    "config":{"agentId":"%s","retry":{"maxAttempts":2,"initialDelaySeconds":-1}}},
+                   {"key":"out","type":"output","config":{"outputTemplate":{"x":"{{agent.output}}"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"out"}]}
+                """.formatted(agentId);
+        JsonNode negative = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), negativeDelay, 400));
+        assertThat(negative.get("message").asText()).contains("initialDelaySeconds");
+
+        String notAnObject = """
+                {"nodes":[
+                   {"key":"agent","type":"agent","config":{"agentId":"%s","retry":"fast"}},
+                   {"key":"out","type":"output","config":{"outputTemplate":{"x":"{{agent.output}}"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"out"}]}
+                """.formatted(agentId);
+        JsonNode objectError = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), notAnObject, 400));
+        assertThat(objectError.get("message").asText()).contains("JSON object");
+
+        String valid = """
+                {"nodes":[
+                   {"key":"agent","type":"agent",
+                    "config":{"agentId":"%s",
+                              "retry":{"maxAttempts":3,"initialDelaySeconds":2,
+                                       "backoffMultiplier":1.5,"maxDelaySeconds":30}}},
+                   {"key":"out","type":"output","config":{"outputTemplate":{"x":"{{agent.output}}"}}}
+                 ],
+                 "edges":[{"source":"agent","target":"out"}]}
+                """.formatted(agentId);
+        JsonNode version = contentAsTree(postJson(owner, csrf,
+                versionUrl(workspaceId, workflowId), valid, 201));
+        JsonNode retry = nodeConfig(version, "agent").get("retry");
+        assertThat(retry.get("maxAttempts").asInt()).isEqualTo(3);
+        assertThat(retry.get("initialDelaySeconds").asInt()).isEqualTo(2);
+        assertThat(retry.get("backoffMultiplier").asDouble()).isEqualTo(1.5);
+        assertThat(retry.get("maxDelaySeconds").asInt()).isEqualTo(30);
+    }
+
+    @Test
     void rejectsUnsupportedNodeTypeAndBadToolDestination() throws Exception {
         Cookie csrf = csrfCookie();
         MockHttpSession owner = signIn("wf-node-type@example.test", csrf);

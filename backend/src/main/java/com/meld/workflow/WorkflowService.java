@@ -36,6 +36,7 @@ public class WorkflowService {
     private static final Set<String> TOOL_TYPES = Set.of("http_get", "json_transform");
     private static final Set<String> CONDITION_OPERATORS = Set.of(
             "equals", "not_equals", "contains", "exists", "is_empty", "gt", "lt");
+    private static final int MAX_RETRY_ATTEMPTS = 10;
 
     private final WorkflowRepository workflows;
     private final WorkflowVersionRepository versions;
@@ -286,6 +287,10 @@ public class WorkflowService {
         if (config.hasNonNull("inputTemplate")) {
             node.put("inputTemplate", config.get("inputTemplate").asText());
         }
+        JsonNode retry = retryPolicy(config);
+        if (retry != null) {
+            node.set("retry", retry);
+        }
         return node;
     }
 
@@ -307,7 +312,55 @@ public class WorkflowService {
         }
         ObjectNode node = (ObjectNode) config.deepCopy();
         node.put("toolType", toolType);
+        JsonNode retry = retryPolicy(config);
+        if (retry == null) {
+            node.remove("retry");
+        } else {
+            node.set("retry", retry);
+        }
         return node;
+    }
+
+    /**
+     * Normalizes an optional retry policy. The engine auto-retries only
+     * transient provider/tool failures; configuration errors and unknown
+     * external outcomes are never retried. Defaults are conservative: one
+     * attempt means no automatic retry.
+     */
+    private JsonNode retryPolicy(JsonNode config) {
+        JsonNode requested = config.get("retry");
+        if (requested == null || requested.isNull()) {
+            return null;
+        }
+        if (!requested.isObject()) {
+            throw WorkflowGraphValidator.invalid("retry must be a JSON object");
+        }
+        int maxAttempts = requested.path("maxAttempts").asInt(1);
+        if (maxAttempts < 1 || maxAttempts > MAX_RETRY_ATTEMPTS) {
+            throw WorkflowGraphValidator.invalid(
+                    "retry.maxAttempts must be between 1 and " + MAX_RETRY_ATTEMPTS);
+        }
+        int initialDelay = requested.path("initialDelaySeconds").asInt(1);
+        if (initialDelay < 0 || initialDelay > 3600) {
+            throw WorkflowGraphValidator.invalid(
+                    "retry.initialDelaySeconds must be between 0 and 3600");
+        }
+        double multiplier = requested.path("backoffMultiplier").asDouble(2.0);
+        if (multiplier < 1.0 || multiplier > 10.0) {
+            throw WorkflowGraphValidator.invalid(
+                    "retry.backoffMultiplier must be between 1 and 10");
+        }
+        int maxDelay = requested.path("maxDelaySeconds").asInt(60);
+        if (maxDelay < 0 || maxDelay > 86400) {
+            throw WorkflowGraphValidator.invalid(
+                    "retry.maxDelaySeconds must be between 0 and 86400");
+        }
+        ObjectNode policy = mapper.createObjectNode();
+        policy.put("maxAttempts", maxAttempts);
+        policy.put("initialDelaySeconds", initialDelay);
+        policy.put("backoffMultiplier", multiplier);
+        policy.put("maxDelaySeconds", maxDelay);
+        return policy;
     }
 
     private JsonNode outputConfiguration(JsonNode config) {

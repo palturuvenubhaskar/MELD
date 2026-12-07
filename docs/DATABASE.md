@@ -271,6 +271,7 @@ CREATE TABLE executions (
     heartbeat_at TIMESTAMPTZ,
     lease_expires_at TIMESTAMPTZ,
     cancel_requested_at TIMESTAMPTZ,
+    next_attempt_at TIMESTAMPTZ,
     started_at TIMESTAMPTZ,
     completed_at TIMESTAMPTZ,
     error_code VARCHAR(100),
@@ -294,6 +295,9 @@ CREATE INDEX idx_executions_workspace_created
 
 CREATE INDEX idx_executions_claimable
     ON executions(status, lease_expires_at);
+
+CREATE INDEX idx_executions_retry_due
+    ON executions(status, next_attempt_at, created_at);
 
 CREATE TABLE node_executions (
     id UUID PRIMARY KEY,
@@ -331,6 +335,14 @@ Retrying clears `started_at`, `completed_at`, `error_code`, `error_message`,
 `output` and any stale `cancel_requested_at`; node history is never deleted.
 No migration is needed for retry: it reuses the existing columns and the
 `(execution_id, node_key, attempt_number)` unique key.
+
+Automatic retry (M9, V12) reuses the same queue row: a retryable failure with
+attempts left sets `status = 'PENDING'` and `next_attempt_at = now + backoff`,
+releases the lease, and keeps the failed `node_executions` row. The claim query
+requires `next_attempt_at IS NULL OR next_attempt_at <= now`, so the delay is
+enforced in the database rather than by sleeping in a worker. The retry policy
+is part of the immutable version snapshot. `next_attempt_at` is cleared on
+claim, completion, cancellation, approval resume and manual retry.
 
 ### execution_logs, approvals and usage_records
 

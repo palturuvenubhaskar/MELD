@@ -247,6 +247,7 @@ export interface ExecutionResponse {
   startedAt: string | null;
   completedAt: string | null;
   cancelRequestedAt: string | null;
+  nextAttemptAt: string | null;
   nodes: NodeExecutionResponse[];
   approvals: ApprovalResponse[];
 }

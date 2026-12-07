@@ -3,9 +3,9 @@
  *
  * The backend (ARCHITECTURE.md §8, `WorkflowService`/`ToolRuntime`) accepts a
  * JSON object per node and only understands these keys:
- *   agent          -> agentId, inputTemplate
- *   tool(http_get) -> toolType, url
- *   tool(json_transform) -> toolType, mapping (output key -> dot path, e.g. {"summary": "data.summary"})
+ *   agent          -> agentId, inputTemplate, optional retry
+ *   tool(http_get) -> toolType, url, optional retry
+ *   tool(json_transform) -> toolType, mapping (output key -> dot path, e.g. {"summary": "data.summary"}), optional retry
  *   condition      -> path, operator, optional value
  *   approval       -> instructions, optional payloadTemplate
  *   output         -> outputTemplate
@@ -26,6 +26,36 @@ export const CONDITION_OPERATORS = [
 ] as const;
 
 export type ConditionOperator = (typeof CONDITION_OPERATORS)[number];
+
+export const RETRY_DEFAULTS = {
+  maxAttempts: 3,
+  initialDelaySeconds: 5,
+  backoffMultiplier: 2,
+  maxDelaySeconds: 60,
+} as const;
+
+export function validateRetryPolicy(retry: unknown): string[] {
+  if (retry === undefined || retry === null) return [];
+  if (!isPlainObject(retry)) return ['Retry policy must be a JSON object'];
+  const errors: string[] = [];
+  const maxAttempts = Number(retry.maxAttempts ?? 1);
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) {
+    errors.push('Retry attempts must be a whole number between 1 and 10');
+  }
+  const initialDelay = Number(retry.initialDelaySeconds ?? 1);
+  if (!Number.isFinite(initialDelay) || initialDelay < 0 || initialDelay > 3600) {
+    errors.push('Retry initial delay must be between 0 and 3600 seconds');
+  }
+  const multiplier = Number(retry.backoffMultiplier ?? 2);
+  if (!Number.isFinite(multiplier) || multiplier < 1 || multiplier > 10) {
+    errors.push('Retry backoff multiplier must be between 1 and 10');
+  }
+  const maxDelay = Number(retry.maxDelaySeconds ?? 60);
+  if (!Number.isFinite(maxDelay) || maxDelay < 0 || maxDelay > 86400) {
+    errors.push('Retry max delay must be between 0 and 86400 seconds');
+  }
+  return errors;
+}
 
 export type NodeConfig = Record<string, unknown>;
 
@@ -62,20 +92,23 @@ export function toBackendConfig(config: NodeConfig): NodeConfig {
 export function validateNodeConfig(kind: WorkflowNodeKind, config: NodeConfig): string[] {
   switch (kind) {
     case 'agent':
-      return config.agentId ? [] : ['Agent is required'];
+      return config.agentId ? validateRetryPolicy(config.retry) : ['Agent is required'];
 
     case 'tool': {
       const toolType = config.toolType;
-      if (!toolType) return ['Tool type is required'];
-      if (toolType === 'http_get') {
-        return config.url ? [] : ['URL is required for HTTP GET'];
-      }
-      if (toolType === 'json_transform') {
-        return isPlainObject(config.mapping) && Object.keys(config.mapping).length > 0
+      let errors: string[];
+      if (!toolType) {
+        errors = ['Tool type is required'];
+      } else if (toolType === 'http_get') {
+        errors = config.url ? [] : ['URL is required for HTTP GET'];
+      } else if (toolType === 'json_transform') {
+        errors = isPlainObject(config.mapping) && Object.keys(config.mapping).length > 0
           ? []
           : ['JSON Transform needs a mapping object'];
+      } else {
+        errors = [`Unsupported tool type: ${String(toolType)}`];
       }
-      return [`Unsupported tool type: ${String(toolType)}`];
+      return [...errors, ...validateRetryPolicy(config.retry)];
     }
 
     case 'condition': {

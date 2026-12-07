@@ -49,6 +49,7 @@ public final class ExecutionDtos {
             Instant startedAt,
             Instant completedAt,
             Instant cancelRequestedAt,
+            Instant nextAttemptAt,
             List<NodeExecutionResponse> nodes,
             List<ApprovalDtos.ApprovalResponse> approvals
     ) {}

@@ -29,6 +29,8 @@ import { useAgents } from '@/hooks/useAgents';
 import { LoadingButton, LoadingScreen } from '@/components/LoadingScreen';
 import {
   CONDITION_OPERATORS,
+  RETRY_DEFAULTS,
+  isPlainObject,
   parseJsonObject,
   toBackendConfig,
   validateNodeConfig,
@@ -437,6 +439,19 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
       }
     }
 
+    if (node.data.type === 'agent' || node.data.type === 'tool') {
+      if (isPlainObject(config.retry)) {
+        nextConfig.retry = {
+          maxAttempts: Number(config.retry.maxAttempts ?? 1),
+          initialDelaySeconds: Number(config.retry.initialDelaySeconds ?? 1),
+          backoffMultiplier: Number(config.retry.backoffMultiplier ?? 2),
+          maxDelaySeconds: Number(config.retry.maxDelaySeconds ?? 60),
+        };
+      } else {
+        delete nextConfig.retry;
+      }
+    }
+
     const errs = validateNodeConfig(node.data.type, nextConfig);
     if (errs.length > 0) {
       setErrors(errs);
@@ -444,6 +459,12 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
     }
     onUpdate(nextConfig);
     onClose();
+  };
+
+  const retryConfig = isPlainObject(config.retry) ? config.retry : null;
+  const setRetryField = (field: string, value: number) => {
+    if (!retryConfig) return;
+    setConfig({ ...config, retry: { ...retryConfig, [field]: value } });
   };
 
   return (
@@ -565,6 +586,80 @@ function NodeConfigPanel({ node, agents, onUpdate, onClose }: {
                   </div>
                 )}
               </>
+            )}
+
+            {(node.data.type === 'agent' || node.data.type === 'tool') && (
+              <div className="border-t border-gray-200 pt-4">
+                <label className="flex items-center gap-2 text-sm font-medium text-gray-900">
+                  <input
+                    type="checkbox"
+                    checked={retryConfig !== null}
+                    onChange={(e) => setConfig({
+                      ...config,
+                      retry: e.target.checked ? { ...RETRY_DEFAULTS } : undefined,
+                    })}
+                    className="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+                  />
+                  Retry transient failures automatically
+                </label>
+                {retryConfig && (
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="retry-attempts" className="label">Max attempts</label>
+                      <input
+                        id="retry-attempts"
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={Number(retryConfig.maxAttempts ?? RETRY_DEFAULTS.maxAttempts)}
+                        onChange={(e) => setRetryField('maxAttempts', Number(e.target.value))}
+                        className="input"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="retry-initial" className="label">Initial delay (s)</label>
+                      <input
+                        id="retry-initial"
+                        type="number"
+                        min={0}
+                        max={3600}
+                        value={Number(retryConfig.initialDelaySeconds ?? RETRY_DEFAULTS.initialDelaySeconds)}
+                        onChange={(e) => setRetryField('initialDelaySeconds', Number(e.target.value))}
+                        className="input"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="retry-multiplier" className="label">Backoff multiplier</label>
+                      <input
+                        id="retry-multiplier"
+                        type="number"
+                        min={1}
+                        max={10}
+                        step={0.1}
+                        value={Number(retryConfig.backoffMultiplier ?? RETRY_DEFAULTS.backoffMultiplier)}
+                        onChange={(e) => setRetryField('backoffMultiplier', Number(e.target.value))}
+                        className="input"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="retry-max" className="label">Max delay (s)</label>
+                      <input
+                        id="retry-max"
+                        type="number"
+                        min={0}
+                        max={86400}
+                        value={Number(retryConfig.maxDelaySeconds ?? RETRY_DEFAULTS.maxDelaySeconds)}
+                        onChange={(e) => setRetryField('maxDelaySeconds', Number(e.target.value))}
+                        className="input"
+                      />
+                    </div>
+                  </div>
+                )}
+                <p className="mt-2 text-xs text-gray-500">
+                  Only timeouts, rate limits and temporary provider outages are retried. Unknown
+                  external outcomes always require an operator.
+                </p>
+              </div>
             )}
 
             {node.data.type === 'condition' && (

@@ -65,6 +65,10 @@ public class Execution {
     @Column(name = "cancel_requested_at")
     private Instant cancelRequestedAt;
 
+    /** When a scheduled automatic retry becomes claimable. */
+    @Column(name = "next_attempt_at")
+    private Instant nextAttemptAt;
+
     @Column(name = "started_at")
     private Instant startedAt;
 
@@ -120,6 +124,8 @@ public class Execution {
     public void setLeaseExpiresAt(Instant leaseExpiresAt) { this.leaseExpiresAt = leaseExpiresAt; }
     public Instant getCancelRequestedAt() { return cancelRequestedAt; }
     public void setCancelRequestedAt(Instant cancelRequestedAt) { this.cancelRequestedAt = cancelRequestedAt; }
+    public Instant getNextAttemptAt() { return nextAttemptAt; }
+    public void setNextAttemptAt(Instant nextAttemptAt) { this.nextAttemptAt = nextAttemptAt; }
     public Instant getStartedAt() { return startedAt; }
     public void setStartedAt(Instant startedAt) { this.startedAt = startedAt; }
     public Instant getCompletedAt() { return completedAt; }

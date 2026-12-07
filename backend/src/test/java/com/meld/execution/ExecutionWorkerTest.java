@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * Runs the durable worker against a real PostgreSQL queue and a local stub
@@ -78,6 +79,10 @@ class ExecutionWorkerTest extends ApiTestSupport {
                     case "slow" -> {
                         sleep(3000);
                         body = "{}";
+                    }
+                    case "unauthorized" -> {
+                        status = 401;
+                        body = "{\"error\":{\"message\":\"invalid key\"}}";
                     }
                     default -> body = "{\"model\":\"" + TEST_MODEL + "\","
                             + "\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"stub answer\"}}],"
@@ -240,6 +245,132 @@ class ExecutionWorkerTest extends ApiTestSupport {
         assertThat(executionLogs.findByExecution(execution, PageRequest.of(0, 100)).getContent())
                 .extracting(ExecutionLog::getEventType)
                 .contains("NODE_FAILED", "EXECUTION_FAILED");
+    }
+
+    @Test
+    void transientProviderFailureIsRetriedAfterTheConfiguredBackoff() throws Exception {
+        drainQueue();
+        MODE.set("slow");
+
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("worker-retry-backoff"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Worker Retry Backoff"));
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Backoff Agent", credentialId);
+
+        UUID workflowId = publish(owner, csrf, workspaceId, """
+                [
+                  {"key":"agent","type":"agent",
+                   "config":{"agentId":"%s","inputTemplate":"{{input.topic}}",
+                             "retry":{"maxAttempts":3,"initialDelaySeconds":30,
+                                      "backoffMultiplier":2,"maxDelaySeconds":120}}},
+                  {"key":"out","type":"output","config":{"outputTemplate":{"answer":"{{agent.output}}"}}}
+                ]
+                """.formatted(agentId), simpleEdges());
+
+        UUID executionId = start(owner, csrf, workspaceId, workflowId, "{\"input\":{\"topic\":\"retry\"}}");
+        drainQueue();
+
+        Execution scheduled = reload(executionId);
+        assertThat(scheduled.getStatus()).isEqualTo(ExecutionStatus.PENDING.name());
+        assertThat(scheduled.getErrorCode()).isNull();
+        assertThat(scheduled.getNextAttemptAt()).isAfter(Instant.now());
+        assertThat(scheduled.getLeaseOwner()).isNull();
+
+        assertThat(nodeExecutions.findByExecutionAndNodeKey(scheduled, "agent"))
+                .singleElement()
+                .satisfies(node -> {
+                    assertThat(node.getStatus()).isEqualTo(NodeStatus.FAILED.name());
+                    assertThat(node.getErrorCode()).isEqualTo("PROVIDER_TIMEOUT");
+                    assertThat(node.getAttemptNumber()).isEqualTo(1);
+                });
+        assertThat(executionLogs.findByExecution(scheduled, PageRequest.of(0, 100)).getContent())
+                .extracting(ExecutionLog::getEventType)
+                .contains("NODE_RETRY_SCHEDULED");
+
+        // The retry is not claimable before next_attempt_at.
+        assertThat(worker.claimAndRunOne()).isFalse();
+
+        MODE.set("success");
+        Execution due = executions.findById(executionId).orElseThrow();
+        due.setNextAttemptAt(Instant.now().minusSeconds(1));
+        executions.saveAndFlush(due);
+        drainQueue();
+
+        Execution completed = reload(executionId);
+        assertThat(completed.getStatus()).isEqualTo(ExecutionStatus.COMPLETED.name());
+        assertThat(completed.getNextAttemptAt()).isNull();
+        assertThat(objectMapper.readTree(completed.getOutput()).get("answer").asText())
+                .isEqualTo("stub answer");
+        assertThat(nodeExecutions.findByExecutionAndNodeKey(completed, "agent"))
+                .extracting(NodeExecution::getAttemptNumber, NodeExecution::getStatus)
+                .containsExactly(
+                        tuple(1, NodeStatus.FAILED.name()),
+                        tuple(2, NodeStatus.COMPLETED.name()));
+    }
+
+    @Test
+    void automaticRetryStopsAtMaxAttemptsAndFailsTheExecution() throws Exception {
+        drainQueue();
+        MODE.set("slow");
+
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("worker-retry-exhausted"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Worker Retry Exhausted"));
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Exhausted Agent", credentialId);
+
+        UUID workflowId = publish(owner, csrf, workspaceId, """
+                [
+                  {"key":"agent","type":"agent",
+                   "config":{"agentId":"%s","inputTemplate":"{{input.topic}}",
+                             "retry":{"maxAttempts":2,"initialDelaySeconds":0,
+                                      "backoffMultiplier":1,"maxDelaySeconds":0}}},
+                  {"key":"out","type":"output","config":{"outputTemplate":{"answer":"{{agent.output}}"}}}
+                ]
+                """.formatted(agentId), simpleEdges());
+
+        UUID executionId = start(owner, csrf, workspaceId, workflowId, "{\"input\":{\"topic\":\"exhaust\"}}");
+        drainQueue();
+
+        Execution failed = reload(executionId);
+        assertThat(failed.getStatus()).isEqualTo(ExecutionStatus.FAILED.name());
+        assertThat(failed.getErrorCode()).isEqualTo("PROVIDER_TIMEOUT");
+        assertThat(failed.getNextAttemptAt()).isNull();
+        assertThat(nodeExecutions.findByExecutionAndNodeKey(failed, "agent"))
+                .extracting(NodeExecution::getAttemptNumber)
+                .containsExactly(1, 2);
+    }
+
+    @Test
+    void permanentProviderFailureIsNotRetried() throws Exception {
+        drainQueue();
+        MODE.set("unauthorized");
+
+        Cookie csrf = csrfCookie();
+        MockHttpSession owner = signIn(uniqueEmail("worker-no-retry"), csrf);
+        UUID workspaceId = createWorkspace(owner, csrf, uniqueName("Worker No Retry"));
+        UUID credentialId = createCredential(owner, csrf, workspaceId);
+        UUID agentId = createAgent(owner, csrf, workspaceId, "Auth Fail Agent", credentialId);
+
+        UUID workflowId = publish(owner, csrf, workspaceId, """
+                [
+                  {"key":"agent","type":"agent",
+                   "config":{"agentId":"%s","inputTemplate":"{{input.topic}}",
+                             "retry":{"maxAttempts":5,"initialDelaySeconds":0}}},
+                  {"key":"out","type":"output","config":{"outputTemplate":{"answer":"{{agent.output}}"}}}
+                ]
+                """.formatted(agentId), simpleEdges());
+
+        UUID executionId = start(owner, csrf, workspaceId, workflowId, "{\"input\":{\"topic\":\"auth\"}}");
+        drainQueue();
+
+        Execution failed = reload(executionId);
+        assertThat(failed.getStatus()).isEqualTo(ExecutionStatus.FAILED.name());
+        assertThat(failed.getErrorCode()).isEqualTo("PROVIDER_AUTH_FAILED");
+        assertThat(nodeExecutions.findByExecutionAndNodeKey(failed, "agent"))
+                .singleElement()
+                .satisfies(node -> assertThat(node.getAttemptNumber()).isEqualTo(1));
     }
 
     @Test

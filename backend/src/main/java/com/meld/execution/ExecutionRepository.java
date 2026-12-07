@@ -53,6 +53,7 @@ public interface ExecutionRepository extends JpaRepository<Execution, UUID> {
             SELECT id FROM executions
             WHERE status = 'PENDING'
               AND (lease_expires_at IS NULL OR lease_expires_at < :now)
+              AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
             ORDER BY created_at ASC
             LIMIT 1
             FOR UPDATE SKIP LOCKED
@@ -92,6 +93,7 @@ public interface ExecutionRepository extends JpaRepository<Execution, UUID> {
             SELECT e FROM Execution e
             WHERE e.status = 'PENDING'
               AND (e.leaseExpiresAt IS NULL OR e.leaseExpiresAt < :now)
+              AND (e.nextAttemptAt IS NULL OR e.nextAttemptAt <= :now)
             ORDER BY e.createdAt ASC
             """)
     List<Execution> findClaimableExecutions(@Param("now") Instant now);

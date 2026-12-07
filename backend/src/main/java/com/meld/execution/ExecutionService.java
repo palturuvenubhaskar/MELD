@@ -169,12 +169,14 @@ public class ExecutionService {
         if (ExecutionStatus.PENDING.name().equals(execution.getStatus())) {
             execution.setStatus(ExecutionStatus.CANCELLED.name());
             execution.setCompletedAt(now);
+            execution.setNextAttemptAt(null);
             writeLog(execution, null, "INFO", "EXECUTION_CANCELLED",
                     "Execution cancelled before a worker claimed it");
         } else if (ExecutionStatus.WAITING_FOR_APPROVAL.name().equals(execution.getStatus())) {
             // No worker owns a paused approval, so cancellation is immediate.
             execution.setStatus(ExecutionStatus.CANCELLED.name());
             execution.setCompletedAt(now);
+            execution.setNextAttemptAt(null);
             approvals.cancelPendingForExecution(executionId, now);
             for (NodeExecution node : nodeExecutions.findByExecutionOrdered(execution)) {
                 if (NodeStatus.WAITING_FOR_APPROVAL.name().equals(node.getStatus())) {
@@ -226,6 +228,7 @@ public class ExecutionService {
         execution.setLeaseOwner(null);
         execution.setLeaseExpiresAt(null);
         execution.setHeartbeatAt(null);
+        execution.setNextAttemptAt(null);
         executions.saveAndFlush(execution);
         writeLog(execution, null, "INFO", "EXECUTION_RETRY_REQUESTED",
                 "Failed execution re-queued; completed nodes resume from their saved output");
@@ -302,6 +305,7 @@ public class ExecutionService {
                 execution.getStartedAt(),
                 execution.getCompletedAt(),
                 execution.getCancelRequestedAt(),
+                execution.getNextAttemptAt(),
                 nodes,
                 approvalResponses);
     }

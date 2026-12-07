@@ -242,8 +242,13 @@ logging of pre-workspace auth events.
   approval resumes the run from the next node, rejection fails it with
   `EXECUTION_REJECTED`. Cancelling a paused run is immediate. Contract in
   `ARCHITECTURE.md` §7 and `DATABASE.md` §5.
-- Configurable retry policies and backoff are still outstanding; the M8 retry
-  path remains manual.
+- Configurable retry policies and backoff are implemented for agent and tool
+  nodes: `maxAttempts`, `initialDelaySeconds`, `backoffMultiplier` and
+  `maxDelaySeconds`, enforced through `executions.next_attempt_at` (V12). Only
+  transient provider/tool failures retry; `OUTCOME_UNKNOWN` never does.
+  Contract in `ARCHITECTURE.md` §8 and `DATABASE.md` §5.
+- Cancellation propagation during node execution where the provider supports
+  it remains outstanding; cancellation is still cooperative at node boundaries.
 
 ### Milestone 10 — Post-MVP integrations and scheduling
 

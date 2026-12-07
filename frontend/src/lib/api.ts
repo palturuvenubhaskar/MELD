@@ -355,6 +355,7 @@ export const api = {
         startedAt: string | null;
         completedAt: string | null;
         cancelRequestedAt: string | null;
+        nextAttemptAt: string | null;
         nodes: {
           id: string;
           nodeKey: string;
@@ -414,6 +415,7 @@ export const api = {
         startedAt: string | null;
         completedAt: string | null;
         cancelRequestedAt: string | null;
+        nextAttemptAt: string | null;
         nodes: {
           id: string;
           nodeKey: string;
@@ -468,6 +470,7 @@ export const api = {
         startedAt: string | null;
         completedAt: string | null;
         cancelRequestedAt: string | null;
+        nextAttemptAt: string | null;
         nodes: {
           id: string;
           nodeKey: string;

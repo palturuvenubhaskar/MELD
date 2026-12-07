@@ -324,6 +324,16 @@ Node configuration keys (M6):
   payload is shown to the approver.
 - `output`: `outputTemplate`.
 
+Agent and tool nodes accept an optional `retry` object:
+`maxAttempts` (1–10, default 1 meaning no automatic retry),
+`initialDelaySeconds` (0–3600, default 1), `backoffMultiplier` (1–10, default
+2) and `maxDelaySeconds` (0–86400, default 60). The delay before attempt
+`n + 1` is `initialDelaySeconds * backoffMultiplier^(n-1)`, capped by
+`maxDelaySeconds`. Only transient failures are retried automatically
+(`PROVIDER_TIMEOUT`, `PROVIDER_RATE_LIMITED`, `PROVIDER_UNAVAILABLE`,
+`TOOL_TIMEOUT`, `TOOL_CONNECTION_FAILED`); configuration errors, blocked
+egress and `OUTCOME_UNKNOWN` are never replayed.
+
 Condition evaluation records `{"result": true|false}` as the node output and
 follows the edge whose `condition.branch` matches. If no branch matches, the
 active path ends and the execution completes with the condition output.
@@ -336,7 +346,7 @@ Execution flow (M6 implementation):
 5. Each node reads a rendered input (`workflowInput`, `previous`, and named node outputs) and writes an `input JSONB`, `output JSONB`, status and timestamps to its own `node_executions` row.
 6. Agent nodes call the provider through the snapshot; tool nodes run the read-only tool runtime; output nodes render a JSON template.
 7. Every node start, completion and failure is appended to `execution_logs`. Provider usage is written to `usage_records`.
-8. The execution is marked `COMPLETED`, `FAILED` or `CANCELLED`, and the lease is released. An `approval` node instead parks the execution in `WAITING_FOR_APPROVAL` with its lease released until a workspace member decides.
+8. The execution is marked `COMPLETED`, `FAILED` or `CANCELLED`, and the lease is released. An `approval` node instead parks the execution in `WAITING_FOR_APPROVAL` with its lease released until a workspace member decides. A retryable node failure with attempts remaining returns the execution to `PENDING` with `next_attempt_at` set, and the claim query ignores it until that instant; the failed attempt stays in history and the retry records attempt `n + 1`.
 
 Each execution refers to an immutable workflow version. Published versions are append-only; edits create a new version. The version includes snapshots of non-secret agent settings, so editing a reusable agent does not silently change an existing version. Credentials remain references to workspace-owned secrets and may be rotated independently. Tool output and model output are data, never instructions.
 

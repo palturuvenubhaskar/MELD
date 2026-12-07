@@ -147,6 +147,7 @@ public class ApprovalService {
         execution.setLeaseOwner(null);
         execution.setLeaseExpiresAt(null);
         execution.setHeartbeatAt(null);
+        execution.setNextAttemptAt(null);
     }
 
     private void reject(Execution execution, Instant now) {
@@ -157,6 +158,7 @@ public class ApprovalService {
         execution.setLeaseOwner(null);
         execution.setLeaseExpiresAt(null);
         execution.setHeartbeatAt(null);
+        execution.setNextAttemptAt(null);
     }
 
     private java.util.Optional<NodeExecution> waitingNode(Execution execution, String nodeKey) {
